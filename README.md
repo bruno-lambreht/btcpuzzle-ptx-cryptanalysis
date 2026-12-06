@@ -77,6 +77,8 @@ All 160 challenge records were verified independently (`secp256k1`, SHA-256, RIP
 | Xedni lifts, isogenies, Cheon (#140–#160) | Real $\tilde{E}/\mathbb{Q}$ lifts hit 3056–4980b $\Delta$; $\ell \le 13$ isogenies preserve $n$; 2.83M checks = 0 | [xedni_group_attack_140_160.md](reports/xedni_group_attack_140_160.md) |
 | Consolidated summary | Extrapolations through #160 and 6/6 stack health check | [research_summary.md](reports/research_summary.md) |
 
+Portuguese originals of the initial statistical, PRNG, and consolidated reports are preserved in [reports-pt-br/](reports-pt-br/).
+
 ## Quickstart
 
 ### Requirements
@@ -153,7 +155,8 @@ btcpuzzle-ptx-cryptanalysis/
 ├── pool/                # Async HTTP pool client (btcpuzzle_info, generic_rest, local_ledger) + E2E harness
 ├── tools/lattice/       # C++17 BigInt + 640-bit FloatMP LLL/DeepLLL/BKZ-20 reducer
 ├── analysis/            # Dataset verifier, PARI/GP scripts, and algebraic cryptanalysis modules
-├── reports/             # 10 verified audit and benchmark reports (.md + .json)
+├── reports/             # 10 verified English audit and benchmark reports (.md + .json)
+├── reports-pt-br/       # Portuguese (PT-BR) originals of the initial reports
 ├── .agents/skills/      # Local Antigravity skill (ecdlp-cryptanalysis)
 ├── .env.example         # Environment variable template
 ├── LICENSE-MIT

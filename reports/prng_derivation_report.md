@@ -1,34 +1,34 @@
-# Auditoria Estrutural de PRNG, Sementes e Derivação — Bitcoin Puzzle
+# Structural PRNG, Seed, and Derivation Audit — Bitcoin Puzzle Challenge
 
-## 1. Ataque Algébrico a LCG (Determinantes de Hankel 2×2, #33–#70)
-- GCD global dos determinantes de Hankel ($d_n d_{n+2} - d_{n+1}^2$): `1`
-- Zeros mod $2^{31}$ nos bits baixos: `0` | Módulos clássicos (`glibc`, `Park-Miller`, `Java 2^48`): `{'2^31-1_park_miller': 0, '2^31_glibc': 0, '2^32': 0, '2^48_java': 0}`
-- **LCG detectado:** `False`
+## 1. Algebraic LCG Attack (2×2 Hankel Determinants, #33–#70)
+- Global GCD of Hankel determinants ($d_n d_{n+2} - d_{n+1}^2$): `1`
+- Zeros mod $2^{31}$ in low bits: `0` | Standard moduli (`glibc`, `Park-Miller`, `Java 2^48`): `{'2^31-1_park_miller': 0, '2^31_glibc': 0, '2^32': 0, '2^48_java': 0}`
+- **LCG detected:** `False`
 
-## 2. Linearidade em $\mathbb{F}_2$ (LFSR / Xorshift / Mersenne Twister)
-- Berlekamp–Massey por plano de bit (16 planos, len 53, esperado `26.5`): média = **26.69**, mín = **24**
-- Berlekamp–Massey fluxo contínuo (512 bits livres, esperado `256`): **257**
-- Posto de matriz binária $32 \times 32$ em $\mathbb{F}_2$ (#39–#70): **31 / 32**
-- **Anomalia linear $\mathbb{F}_2$:** `False`
+## 2. Linearity over $\mathbb{F}_2$ (LFSR / Xorshift / Mersenne Twister)
+- Per-bit-plane Berlekamp–Massey (16 planes, length 53, expected `26.5`): mean = **26.69**, min = **24**
+- Contiguous bitstream Berlekamp–Massey (512 free bits, expected `256`): **257**
+- Binary $32 \times 32$ matrix rank over $\mathbb{F}_2$ (#39–#70): **31 / 32**
+- **$\mathbb{F}_2$ linear anomaly:** `False`
 
-## 3. Encadeamento de Hash ($k_{n+1} = \text{mask}(H(\text{estado}_n))$) & Seeds Triviais 2015
-- Recorrências diretas (`SHA256`, `SHA256d`, `SHA512`, `MD5` sobre privkey/pubkey/endereço/x-coord): `0` acertos
-- Seeds triviais 2015 (`HMAC-SHA512`/`SHA256` em 6 formatos de índice): `0` acertos
+## 3. Hash Chaining ($k_{n+1} = \text{mask}(H(\text{state}_n))$) and 2015 Canonical Seeds
+- Direct recurrences (`SHA256`, `SHA256d`, `SHA512`, `MD5` over privkey/pubkey/address/x-coord): `0` hits
+- Canonical 2015 seeds (`HMAC-SHA512`/`SHA256` across 6 index formats): `0` hits
 
-## 4. Quantização IEEE-754 (`double` 53-bit) & Frações Contínuas (`rand()` 31-bit, calibrado Dirichlet)
-- Chaves $n \ge 60$ com $\ge 6$ zeros extras de mantissa `float64`: `0 / 23` (média de trailing zeros = `1.304`, esperado `1.0`)
-- Denominadores fixos `rand()` (`32767`, `2^31-1`, `2^32-1`) em $n \ge 40$: `{'msvc_rand_32767': 0, 'posix_rand_2^31-1': 0, 'u32_2^32-1': 0}`
-- Frações contínuas $q < 2^{31}$ em $n \ge 70$ (acima do limite de Dirichlet $2^{-62}$): `0 / 13`
-- **Quantização float/rand detectada:** `False`
+## 4. IEEE-754 `float64` (53-bit) Quantization and `rand()` Continued Fractions (Dirichlet-Calibrated)
+- Keys $n \ge 60$ with $\ge 6$ extra `float64` trailing zeros: `0 / 23` (mean trailing zeros = `1.304`, expected `1.0`)
+- Fixed `rand()` denominators (`32767`, `2^31-1`, `2^32-1`) on $n \ge 40$: `{'msvc_rand_32767': 0, 'posix_rand_2^31-1': 0, 'u32_2^32-1': 0}`
+- Continued fractions $q < 2^{31}$ on $n \ge 70$ (strictly above Dirichlet bound $2^{-62}$): `0 / 13`
+- **Float / `rand()` quantization detected:** `False`
 
-## 5. Reuso de Fluxo / Substrings Deslizantes (janelas de 24 bits em 82 chaves)
-- Janelas escaneadas: **2023** | Colisões aleatórias esperadas: `0.122` | Observadas: **0**
-- **Reuso de stream detectado:** `False`
+## 5. Bitstream Reuse / Sliding Substrings (24-bit Windows Across 82 Keys)
+- Windows scanned: **2,023** | Expected random collisions: `0.122` | Observed: **0**
+- **Stream reuse detected:** `False`
 
-## 6. Entropia de Shannon & Informação Mútua Não-Linear (Nibbles)
-- Entropia de Shannon (878 nibbles livres, máx `4.0000`): **3.9878 bits** ($\chi^2 = 14.683$, $p = 0.4745$)
-- Informação mútua entre chaves vizinhas ($I(k_n; k_{n+1})$ LSB nibble): **2.0076 bits** (nulo permutado = `1.9225`, $p = 0.1437$)
+## 6. Shannon Entropy and Non-Linear Mutual Information (Nibbles)
+- Shannon entropy (878 free nibbles, max `4.0000`): **3.9878 bits** ($\chi^2 = 14.683$, $p = 0.4745$)
+- Mutual information between adjacent keys ($I(k_n; k_{n+1})$ LSB nibble): **2.0076 bits** (permuted null mean = `1.9225`, $p = 0.1437$)
 
-## 7. Veredito Estrutural
-- **Todas as 6 famílias de geradores fracos (LCG, LFSR/Xorshift/MT, encadeamento direto de hash/pubkey, quantização float64/rand31, reuso de janela de bitstream e dependência não-linear MI) foram matematicamente refutadas sem força bruta.**
-- O comportamento bate integralmente com o relato do criador (derivação CSPRNG/BIP32/HMAC-SHA512 mascarada por bits).
+## 7. Structural Verdict
+- All six weak-generator families (LCG, LFSR/Xorshift/MT, direct hash/pubkey chaining, `float64`/`rand31` quantization, 24-bit bitstream reuse, and non-linear nibble MI) are ruled out without brute force.
+- Results match the creator's description of masked CSPRNG / BIP32 / HMAC-SHA512 derivation.
