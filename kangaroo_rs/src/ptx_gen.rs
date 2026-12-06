@@ -7,7 +7,22 @@ use std::fmt::Write;
 pub(crate) const P0_HEX: &str = "0xFFFFFFFEFFFFFC2F";
 pub(crate) const P1_HEX: &str = "0xFFFFFFFFFFFFFFFF";
 pub(crate) const K_HEX: &str = "0x00000001000003D1";
-// 2^(-744) mod p for 12 x 62 Bernstein-Yang SafeGCD
+// 2^(-62*k) mod p for k = 9, 10, 11, 12 Bernstein-Yang SafeGCD warp early-exit
+const INV_2_558_0: &str = "0x54cca9fbfb8b2617";
+const INV_2_558_1: &str = "0x84f43014a31ed908";
+const INV_2_558_2: &str = "0xf5127dc51882581b";
+const INV_2_558_3: &str = "0xf35b888f02a4d708";
+
+const INV_2_620_0: &str = "0x13d0c0528b6e1308";
+const INV_2_620_1: &str = "0xd449f7146209606e";
+const INV_2_620_2: &str = "0xcd6e223c0a935c23";
+const INV_2_620_3: &str = "0x010d51154f60359f";
+
+const INV_2_682_0: &str = "0x5127dc5124465bdc";
+const INV_2_682_1: &str = "0x35b888f02a4d708f";
+const INV_2_682_2: &str = "0x043544553d80d67f";
+const INV_2_682_3: &str = "0x63df245f28a93220";
+
 const INV_2_744_0: &str = "0xd6e223bfb1017899";
 const INV_2_744_1: &str = "0x10d51154f60359fc";
 const INV_2_744_2: &str = "0x8f7c917ca2a4c880";
@@ -593,9 +608,10 @@ pub(crate) fn emit_fe_inv_inline(out: &mut String, id: &str, dst: [&str; 4], a: 
       .reg .s64 %eta_{id}, %su_{id}, %sv_{id}, %sq_{id}, %sr_{id};
       .reg .s64 %neta_{id}, %nu_{id}, %nv_{id}, %nq_{id}, %nr_{id}, %negu_{id}, %negv_{id}, %qa_{id}, %ra_{id};
       .reg .u64 %lf_{id}, %lg_{id}, %nlf_{id}, %nlg_{id}, %negf_{id}, %gadd_{id}, %godd_{id};
-      .reg .u32 %outer_{id}, %inner_{id};
+      .reg .u32 %outer_{id}, %inner_{id}, %amask_{id};
       .reg .pred %po_{id}, %pi_{id}, %pen_{id}, %pgo_{id}, %psw_{id}, %pfneg_{id}, %pdnz_{id}, %pnegd_{id};
-      .reg .u64 %dor_{id}, %dn0_{id}, %dn1_{id}, %dn2_{id}, %dn3_{id};",
+      .reg .pred %pchk_{id}, %pgz_{id}, %pall_{id}, %pk9_{id}, %pk10_{id}, %pk11_{id};
+      .reg .u64 %dor_{id}, %gor_{id}, %dn0_{id}, %dn1_{id}, %dn2_{id}, %dn3_{id};",
         id = id,
     );
     for v in [&f, &g, &nf, &ng] {
@@ -705,6 +721,16 @@ pub(crate) fn emit_fe_inv_inline(out: &mut String, id: &str, dst: [&str; 4], a: 
       mov.u64 {e0}, {ne0}; mov.u64 {e1}, {ne1}; mov.u64 {e2}, {ne2}; mov.u64 {e3}, {ne3};
 
       add.u32 %outer_{id}, %outer_{id}, 1;
+      setp.ge.u32 %pchk_{id}, %outer_{id}, 9;
+      @!%pchk_{id} bra SGCD_OUTER_{id};
+      or.b64 %gor_{id}, {g0}, {g1};
+      or.b64 %gor_{id}, %gor_{id}, {g2};
+      or.b64 %gor_{id}, %gor_{id}, {g3};
+      or.b64 %gor_{id}, %gor_{id}, {g4};
+      setp.eq.u64 %pgz_{id}, %gor_{id}, 0;
+      activemask.b32 %amask_{id};
+      vote.sync.all.pred %pall_{id}, %pgz_{id}, %amask_{id};
+      @%pall_{id} bra SGCD_DONE_{id};
       bra SGCD_OUTER_{id};
 
     // Final 12th chunk: only need final f (sign) and d; skip ng and ne completely (-50% update work on last iter)
@@ -792,6 +818,7 @@ pub(crate) fn emit_fe_inv_inline(out: &mut String, id: &str, dst: [&str; 4], a: 
         out,
         "      mov.u64 {f4}, {nf4};
       mov.u64 {d0}, {nd0}; mov.u64 {d1}, {nd1}; mov.u64 {d2}, {nd2}; mov.u64 {d3}, {nd3};
+      mov.u32 %outer_{id}, 12;
 
     SGCD_DONE_{id}:
       // If f == -1 (f4 < 0) and d != 0, negate d mod p
@@ -808,10 +835,26 @@ pub(crate) fn emit_fe_inv_inline(out: &mut String, id: &str, dst: [&str; 4], a: 
       selp.u64 {d2}, %dn2_{id}, {d2}, %pnegd_{id};
       selp.u64 {d3}, %dn3_{id}, {d3}, %pnegd_{id};
 
+      // Select exact 2^(-62*k) mod p for k in {{9, 10, 11, 12}}
       mov.u64 {ic0}, {INV_2_744_0};
       mov.u64 {ic1}, {INV_2_744_1};
       mov.u64 {ic2}, {INV_2_744_2};
-      mov.u64 {ic3}, {INV_2_744_3};",
+      mov.u64 {ic3}, {INV_2_744_3};
+      setp.eq.u32 %pk11_{id}, %outer_{id}, 11;
+      selp.u64 {ic0}, {INV_2_682_0}, {ic0}, %pk11_{id};
+      selp.u64 {ic1}, {INV_2_682_1}, {ic1}, %pk11_{id};
+      selp.u64 {ic2}, {INV_2_682_2}, {ic2}, %pk11_{id};
+      selp.u64 {ic3}, {INV_2_682_3}, {ic3}, %pk11_{id};
+      setp.eq.u32 %pk10_{id}, %outer_{id}, 10;
+      selp.u64 {ic0}, {INV_2_620_0}, {ic0}, %pk10_{id};
+      selp.u64 {ic1}, {INV_2_620_1}, {ic1}, %pk10_{id};
+      selp.u64 {ic2}, {INV_2_620_2}, {ic2}, %pk10_{id};
+      selp.u64 {ic3}, {INV_2_620_3}, {ic3}, %pk10_{id};
+      setp.eq.u32 %pk9_{id}, %outer_{id}, 9;
+      selp.u64 {ic0}, {INV_2_558_0}, {ic0}, %pk9_{id};
+      selp.u64 {ic1}, {INV_2_558_1}, {ic1}, %pk9_{id};
+      selp.u64 {ic2}, {INV_2_558_2}, {ic2}, %pk9_{id};
+      selp.u64 {ic3}, {INV_2_558_3}, {ic3}, %pk9_{id};",
         id = id,
         f4 = f[4],
         nf4 = nf[4],

@@ -8,8 +8,11 @@ mod p71_cuda;
 mod p71_ptx;
 mod point;
 mod ptx_gen;
+mod tw_v3;
+mod tw_v3_ptx;
 
 use std::fs;
+use std::io::{BufRead, Write};
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -17,12 +20,18 @@ use serde::{Deserialize, Serialize};
 use crate::hash160::{decode_p2pkh_address, private_key_to_compressed_wif};
 use crate::kangaroo_common::KangarooMode;
 use crate::kangaroo_cpu::{SolveMetrics, solve_cpu};
-use crate::kangaroo_cuda::CudaKangarooEngine;
+use crate::kangaroo_cuda::{CudaKangarooEngine, list_cuda_devices};
 use crate::kangaroo_gpu::GpuKangarooEngine;
 use crate::p71_cuda::{
     DEFAULT_P71_BLOCKS, DEFAULT_P71_HALF_WINDOW, DEFAULT_P71_STEPS_PER_DISPATCH, P71CudaEngine,
 };
 use crate::point::AffinePoint;
+use crate::tw_v3::{
+    DEFAULT_TW_V3_STEPS_PER_DISPATCH, TwV3Checkpoint, TwV3CudaEngine, TwV3DpWireEntry,
+    TwV3JobJson, TwV3JumpTable, TwV3Params, TwV3ParamsJson, load_checkpoint, restore_kangaroos,
+    save_checkpoint, seed_fresh_kangaroos, self_check_dps,
+};
+use crate::tw_v3_ptx::TW_V3_CUDA_BLOCK_SIZE;
 
 const DEFAULT_DATASET_REL_PATH: &str = "../data/puzzles_verified.json";
 const DEFAULT_BENCH_OUT_REL_PATH: &str = "../reports/kangaroo_benchmark.json";
@@ -249,16 +258,59 @@ fn parse_hex_u128(raw: &str) -> Result<u128, String> {
         .map_err(|e| format!("Invalid hex integer '{raw}': {e}"))
 }
 
+fn parse_device_ids(spec: Option<&str>) -> Result<Vec<i32>, String> {
+    let available = list_cuda_devices()?;
+    if available.is_empty() {
+        return Err("No CUDA devices detected".to_string());
+    }
+    let Some(raw) = spec else {
+        return Ok(vec![0]);
+    };
+    let trimmed = raw.trim();
+    if trimmed.eq_ignore_ascii_case("all") {
+        return Ok(available.iter().map(|d| d.index).collect());
+    }
+    let mut ids = Vec::new();
+    for part in trimmed.split(',') {
+        let idx: i32 = part
+            .trim()
+            .parse()
+            .map_err(|e| format!("Invalid device id '{part}': {e}"))?;
+        if !available.iter().any(|d| d.index == idx) {
+            return Err(format!("CUDA device #{idx} not found ({} available)", available.len()));
+        }
+        if !ids.contains(&idx) {
+            ids.push(idx);
+        }
+    }
+    if ids.is_empty() {
+        return Err("Empty device list".to_string());
+    }
+    Ok(ids)
+}
+
 fn run_p71_range_command(args: &[String]) -> Result<(), String> {
     let start_raw = args
         .get(2)
-        .ok_or_else(|| "Usage: kangaroo_rs p71-range <start_hex> <end_hex> <addr1[,addr2,...]>".to_string())?;
+        .ok_or_else(|| "Usage: kangaroo_rs p71-range <start_hex> <end_hex> <addr1[,addr2,...]> [--device 0|0,1|all]".to_string())?;
     let end_raw = args
         .get(3)
-        .ok_or_else(|| "Usage: kangaroo_rs p71-range <start_hex> <end_hex> <addr1[,addr2,...]>".to_string())?;
+        .ok_or_else(|| "Usage: kangaroo_rs p71-range <start_hex> <end_hex> <addr1[,addr2,...]> [--device 0|0,1|all]".to_string())?;
     let addrs_raw = args
         .get(4)
-        .ok_or_else(|| "Usage: kangaroo_rs p71-range <start_hex> <end_hex> <addr1[,addr2,...]>".to_string())?;
+        .ok_or_else(|| "Usage: kangaroo_rs p71-range <start_hex> <end_hex> <addr1[,addr2,...]> [--device 0|0,1|all]".to_string())?;
+
+    let mut device_spec: Option<&str> = None;
+    let mut idx = 5usize;
+    while idx < args.len() {
+        if args[idx] == "--device" || args[idx] == "--devices" {
+            device_spec = args.get(idx + 1).map(String::as_str);
+            idx += 2;
+        } else {
+            idx += 1;
+        }
+    }
+    let device_ids = parse_device_ids(device_spec)?;
 
     let range_start = parse_hex_u128(start_raw)?;
     let range_end = parse_hex_u128(end_raw)?;
@@ -277,18 +329,63 @@ fn run_p71_range_command(args: &[String]) -> Result<(), String> {
         target_hashes.push(decode_p2pkh_address(addr)?);
     }
 
-    let engine = P71CudaEngine::new()?;
-    let (hits, checked, elapsed) = engine.scan_contiguous_multi_target(
-        &target_hashes,
-        range_start,
-        range_end,
-        false,
-        DEFAULT_P71_BLOCKS,
-        DEFAULT_P71_HALF_WINDOW,
-        DEFAULT_P71_STEPS_PER_DISPATCH,
-    )?;
+    let started = std::time::Instant::now();
+    let total_span = range_end
+        .checked_sub(range_start)
+        .ok_or_else(|| "Invalid range: end < start".to_string())?
+        + 1;
+    let n_gpus = device_ids.len() as u128;
+    let per_gpu = (total_span + n_gpus - 1) / n_gpus;
 
-    let found: Vec<P71RangeHit> = hits
+    let mut gpu_results: Vec<Result<(String, Vec<(usize, u128)>, u64), String>> = Vec::new();
+    std::thread::scope(|s| {
+        let mut handles = Vec::with_capacity(device_ids.len());
+        for (slot, &dev_id) in device_ids.iter().enumerate() {
+            let sub_start = range_start + (slot as u128) * per_gpu;
+            if sub_start > range_end {
+                continue;
+            }
+            let sub_end = (sub_start + per_gpu - 1).min(range_end);
+            let hashes_ref = &target_hashes;
+            handles.push(s.spawn(move || -> Result<(String, Vec<(usize, u128)>, u64), String> {
+                let engine = P71CudaEngine::for_device(dev_id, None)?;
+                let blocks = ((engine.sm_count.max(1) as u32) * 5).max(DEFAULT_P71_BLOCKS);
+                let (hits, checked, _elapsed) = engine.scan_contiguous_multi_target(
+                    hashes_ref,
+                    sub_start,
+                    sub_end,
+                    false,
+                    blocks,
+                    DEFAULT_P71_HALF_WINDOW,
+                    DEFAULT_P71_STEPS_PER_DISPATCH,
+                )?;
+                Ok((format!("#{}:{}", engine.device_id, engine.device_name), hits, checked))
+            }));
+        }
+        for h in handles {
+            match h.join() {
+                Ok(res) => gpu_results.push(res),
+                Err(_) => gpu_results.push(Err("GPU worker thread panicked".to_string())),
+            }
+        }
+    });
+
+    let elapsed = started.elapsed().as_secs_f64();
+    let mut device_names = Vec::new();
+    let mut all_hits: Vec<(usize, u128)> = Vec::new();
+    let mut total_checked: u64 = 0;
+    for res in gpu_results {
+        let (dev_label, hits, checked) = res?;
+        device_names.push(dev_label);
+        total_checked = total_checked.saturating_add(checked);
+        for hit in hits {
+            if !all_hits.contains(&hit) {
+                all_hits.push(hit);
+            }
+        }
+    }
+
+    let found: Vec<P71RangeHit> = all_hits
         .into_iter()
         .map(|(tidx, key)| P71RangeHit {
             target_index: tidx,
@@ -299,13 +396,13 @@ fn run_p71_range_command(args: &[String]) -> Result<(), String> {
         .collect();
 
     let report = P71RangeReport {
-        device: engine.device_name.clone(),
+        device: device_names.join(" + "),
         range_start_hex: format!("{range_start:x}"),
         range_end_hex: format!("{range_end:x}"),
         targets_count: addresses.len(),
-        keys_checked: checked,
+        keys_checked: total_checked,
         elapsed_seconds: elapsed,
-        gkeys_per_second: (checked as f64) / elapsed.max(1e-9) / 1e9,
+        gkeys_per_second: (total_checked as f64) / elapsed.max(1e-9) / 1e9,
         found,
     };
     let json = serde_json::to_string_pretty(&report)
@@ -314,13 +411,312 @@ fn run_p71_range_command(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Deserialize)]
+#[serde(tag = "cmd", rename_all = "snake_case")]
+enum TwV3ServeCommand {
+    RunMs {
+        ms: u64,
+        #[serde(default)]
+        steps_per_dispatch: Option<u32>,
+    },
+    Reseed {
+        indices: Vec<usize>,
+    },
+    Checkpoint,
+    Quit,
+}
+
+fn run_tw_v3_capacity_command(args: &[String]) -> Result<(), String> {
+    let mut device_id = 0i32;
+    let mut max_k = 16_777_216u64;
+    let mut idx = 2usize;
+    while idx < args.len() {
+        if args[idx] == "--device" {
+            if let Some(raw) = args.get(idx + 1) {
+                device_id = raw.parse().map_err(|e| format!("Invalid --device '{raw}': {e}"))?;
+            }
+            idx += 2;
+        } else if args[idx] == "--max-kangaroos" {
+            if let Some(raw) = args.get(idx + 1) {
+                max_k = raw.parse().map_err(|e| format!("Invalid --max-kangaroos '{raw}': {e}"))?;
+            }
+            idx += 2;
+        } else {
+            idx += 1;
+        }
+    }
+    let engine = TwV3CudaEngine::for_device(device_id)?;
+    let (blocks, batch) = engine.recommended_geometry(max_k);
+    let kangaroos = (blocks as u64) * (TW_V3_CUDA_BLOCK_SIZE as u64) * (batch as u64);
+    let out = serde_json::json!({
+        "device_id": engine.device_id,
+        "device_name": engine.device_name,
+        "sm_count": engine.sm_count,
+        "blocks": blocks,
+        "batch": batch,
+        "kangaroos": kangaroos,
+    });
+    println!("{out}");
+    Ok(())
+}
+
+fn run_tw_v3_bench_command(args: &[String]) -> Result<(), String> {
+    let device_id: i32 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(0);
+    let engine = TwV3CudaEngine::for_device(device_id)?;
+    println!(
+        "=== Puzzle #140 tw-v3 Shared Kangaroo PTX Sweep (512 jumps in 40 KB smem) [{}] ===",
+        engine.device_name
+    );
+    let sm = engine.sm_count.max(1) as u32;
+    let configs = [
+        (sm, 32u32, 256u32, 4u32),
+        (sm, 44u32, 256u32, 4u32),
+        (sm * 2, 16u32, 256u32, 4u32),
+        (sm * 2, 20u32, 256u32, 4u32),
+        (sm * 2, 22u32, 256u32, 4u32),
+        (sm * 2, 24u32, 256u32, 4u32),
+        (sm * 2, 26u32, 256u32, 4u32),
+        (sm * 2, 32u32, 128u32, 4u32),
+    ];
+    for (blocks, batch, steps, dispatches) in configs {
+        let n_k = (blocks as u64) * (TW_V3_CUDA_BLOCK_SIZE as u64) * (batch as u64);
+        let hot_mb = ((n_k as f64) * 120.0) / (1024.0 * 1024.0);
+        let (adds, sec, rate) = engine.benchmark_throughput(blocks, batch, steps, dispatches, 512)?;
+        println!(
+            "  tw-v3 blk={blocks:<3} bat={batch:<2} (K={n_k:>7}, hotL2={hot_mb:>4.1} MB) | {adds:>10} ops in {sec:.3}s => {:>7.2} Mops/s ({:.3} Gops/s)",
+            rate / 1e6,
+            rate / 1e9,
+        );
+    }
+    Ok(())
+}
+
+fn run_tw_v3_serve_command(args: &[String]) -> Result<(), String> {
+    let params_path = args
+        .get(2)
+        .ok_or_else(|| "Usage: kangaroo_rs tw-v3-serve <params.json> <job.json> <checkpoint.bin> [--device <id>]".to_string())?;
+    let job_path = args
+        .get(3)
+        .ok_or_else(|| "Usage: kangaroo_rs tw-v3-serve <params.json> <job.json> <checkpoint.bin> [--device <id>]".to_string())?;
+    let checkpoint_path = PathBuf::from(
+        args.get(4)
+            .ok_or_else(|| "Usage: kangaroo_rs tw-v3-serve <params.json> <job.json> <checkpoint.bin> [--device <id>]".to_string())?,
+    );
+    let mut device_id = 0i32;
+    let mut idx = 5usize;
+    while idx < args.len() {
+        if args[idx] == "--device" {
+            if let Some(raw) = args.get(idx + 1) {
+                device_id = raw.parse().map_err(|e| format!("Invalid --device '{raw}': {e}"))?;
+            }
+            idx += 2;
+        } else {
+            idx += 1;
+        }
+    }
+
+    let params_raw = fs::read_to_string(params_path)
+        .map_err(|e| format!("Failed reading params file '{params_path}': {e}"))?;
+    let params_json: TwV3ParamsJson = serde_json::from_str(&params_raw)
+        .map_err(|e| format!("Invalid params JSON '{params_path}': {e}"))?;
+    let job_raw = fs::read_to_string(job_path)
+        .map_err(|e| format!("Failed reading job file '{job_path}': {e}"))?;
+    let job_json: TwV3JobJson = serde_json::from_str(&job_raw)
+        .map_err(|e| format!("Invalid job JSON '{job_path}': {e}"))?;
+
+    let params = TwV3Params::from_json(&params_json)?;
+    let table = TwV3JumpTable::build(&params.jump_distances)?;
+    let base = AffinePoint::from_compressed_hex(&job_json.base_point)?;
+
+    let engine = TwV3CudaEngine::for_device(device_id)?;
+    let cap = job_json.kangaroos.min(params_json.max_kangaroos_per_job);
+    let (blocks, batch) = engine.recommended_geometry(cap);
+    let num_kangaroos = (blocks as usize) * (TW_V3_CUDA_BLOCK_SIZE as usize) * (batch as usize);
+
+    let loaded_ck = load_checkpoint(&checkpoint_path).filter(|c| {
+        c.job_id == job_json.job_id
+            && c.epoch == job_json.epoch
+            && c.base_point.eq_ignore_ascii_case(&job_json.base_point)
+    });
+    let restored = loaded_ck.is_some();
+    let seed_t0 = std::time::Instant::now();
+    let initial = match loaded_ck {
+        Some(ck) => restore_kangaroos(&base, &ck.kangaroos, num_kangaroos, params.start_bits),
+        None => seed_fresh_kangaroos(&base, num_kangaroos, params.start_bits),
+    };
+    let seed_sec = seed_t0.elapsed().as_secs_f64();
+
+    let mut session = engine.create_session(blocks, batch, &params, &table, &initial)?;
+    let stdout = std::io::stdout();
+    let mut out = std::io::BufWriter::new(stdout.lock());
+    let ready_msg = serde_json::json!({
+        "event": "ready",
+        "device_id": engine.device_id,
+        "device_name": engine.device_name,
+        "sm_count": engine.sm_count,
+        "blocks": blocks,
+        "batch": batch,
+        "kangaroos": num_kangaroos,
+        "restored": restored,
+        "init_seconds": seed_sec,
+    });
+    writeln!(out, "{ready_msg}").map_err(|e| format!("stdout write error: {e}"))?;
+    out.flush().map_err(|e| format!("stdout flush error: {e}"))?;
+
+    let stdin = std::io::stdin();
+    for line_res in stdin.lock().lines() {
+        let line = line_res.map_err(|e| format!("stdin read error: {e}"))?;
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let cmd: TwV3ServeCommand = serde_json::from_str(trimmed)
+            .map_err(|e| format!("Invalid tw-v3-serve command '{trimmed}': {e}"))?;
+        match cmd {
+            TwV3ServeCommand::RunMs {
+                ms,
+                steps_per_dispatch,
+            } => {
+                let steps = steps_per_dispatch.unwrap_or(DEFAULT_TW_V3_STEPS_PER_DISPATCH);
+                let target_dur = std::time::Duration::from_millis(ms.max(10));
+                let t0 = std::time::Instant::now();
+                let mut total_adds = 0u64;
+                let mut good_dps: Vec<TwV3DpWireEntry> = Vec::new();
+                let mut bad_dp_count = 0usize;
+                let mut pending_reseed: Vec<usize> = Vec::new();
+
+                while t0.elapsed() < target_dur {
+                    let (dps, exh, adds) = session.step_dispatch(steps)?;
+                    total_adds = total_adds.saturating_add(adds);
+                    let (good, bad) = self_check_dps(dps, &base, &params, &table);
+                    bad_dp_count += bad.len();
+                    pending_reseed.extend(exh);
+                    pending_reseed.extend(bad);
+                    for g in &good {
+                        good_dps.push(g.to_wire_entry());
+                    }
+                }
+                let mut reseeded_count = 0usize;
+                if !pending_reseed.is_empty() {
+                    pending_reseed.sort_unstable();
+                    pending_reseed.dedup();
+                    let fresh = seed_fresh_kangaroos(&base, pending_reseed.len(), params.start_bits);
+                    let updates: Vec<(usize, _)> = pending_reseed.into_iter().zip(fresh).collect();
+                    reseeded_count = updates.len();
+                    session.write_kangaroos(&updates)?;
+                }
+                let elapsed = t0.elapsed().as_secs_f64();
+                let msg = serde_json::json!({
+                    "event": "step",
+                    "adds": total_adds,
+                    "elapsed_seconds": elapsed,
+                    "gops": (total_adds as f64) / elapsed.max(1e-9) / 1e9,
+                    "dps": good_dps,
+                    "bad_dps": bad_dp_count,
+                    "reseeded": reseeded_count,
+                });
+                writeln!(out, "{msg}").map_err(|e| format!("stdout write error: {e}"))?;
+                out.flush().map_err(|e| format!("stdout flush error: {e}"))?;
+            }
+            TwV3ServeCommand::Reseed { mut indices } => {
+                indices.sort_unstable();
+                indices.dedup();
+                let fresh = seed_fresh_kangaroos(&base, indices.len(), params.start_bits);
+                let updates: Vec<(usize, _)> = indices.into_iter().zip(fresh).collect();
+                let cnt = updates.len();
+                session.write_kangaroos(&updates)?;
+                let msg = serde_json::json!({ "event": "reseeded", "count": cnt });
+                writeln!(out, "{msg}").map_err(|e| format!("stdout write error: {e}"))?;
+                out.flush().map_err(|e| format!("stdout flush error: {e}"))?;
+            }
+            TwV3ServeCommand::Checkpoint => {
+                let dists = session.snapshot_distances()?;
+                let ck = TwV3Checkpoint {
+                    job_id: job_json.job_id.clone(),
+                    epoch: job_json.epoch,
+                    base_index: job_json.base_index,
+                    base_point: job_json.base_point.clone(),
+                    kangaroos: dists,
+                };
+                save_checkpoint(&checkpoint_path, &ck)?;
+                let msg = serde_json::json!({
+                    "event": "checkpoint",
+                    "saved": true,
+                    "kangaroos": ck.kangaroos.len(),
+                });
+                writeln!(out, "{msg}").map_err(|e| format!("stdout write error: {e}"))?;
+                out.flush().map_err(|e| format!("stdout flush error: {e}"))?;
+            }
+            TwV3ServeCommand::Quit => {
+                let dists = session.snapshot_distances()?;
+                let ck = TwV3Checkpoint {
+                    job_id: job_json.job_id.clone(),
+                    epoch: job_json.epoch,
+                    base_index: job_json.base_index,
+                    base_point: job_json.base_point.clone(),
+                    kangaroos: dists,
+                };
+                save_checkpoint(&checkpoint_path, &ck)?;
+                let msg = serde_json::json!({ "event": "bye", "checkpoint_saved": true });
+                writeln!(out, "{msg}").map_err(|e| format!("stdout write error: {e}"))?;
+                out.flush().map_err(|e| format!("stdout flush error: {e}"))?;
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let cmd = args.get(1).map(String::as_str).unwrap_or("benchmark");
     if matches!(cmd, "-h" | "--help" | "help") {
         println!(
-            "Usage: kangaroo_rs [benchmark | ptx-tune | dump-ptx | solve <bits> <cpu|gpu|cuda> <standard|three|sota> | p71-tune | p71-solve <bits> | p71-scan [seconds] | p71-range <start_hex> <end_hex> <addr1[,addr2,...]> | dump-p71-ptx]"
+            "Usage: kangaroo_rs [devices | benchmark | ptx-tune | dump-ptx | dump-p71-ptx | dump-tw-v3-ptx | solve <bits> <cpu|gpu|cuda> <standard|three|sota> | p71-tune | p71-solve <bits> | p71-scan [seconds] | p71-range <start_hex> <end_hex> <addr1[,addr2,...]> [--device 0|0,1|all] | tw-v3-capacity [--device <id>] | tw-v3-bench [device_id] | tw-v3-serve <params.json> <job.json> <checkpoint.bin> [--device <id>]]"
         );
+        return;
+    }
+    if cmd == "devices" {
+        match list_cuda_devices() {
+            Ok(devs) => {
+                for d in devs {
+                    println!("CUDA #{}: {} ({} SMs)", d.index, d.name, d.sm_count);
+                }
+            }
+            Err(err) => {
+                eprintln!("ERROR: {err}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+    if cmd == "dump-tw-v3-ptx" {
+        let ptx = crate::tw_v3_ptx::generate_tw_v3_ptx();
+        if let Err(e) = fs::write("target/generated_tw_v3.ptx", ptx) {
+            eprintln!("ERROR: Failed writing generated_tw_v3.ptx: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    if cmd == "tw-v3-capacity" {
+        if let Err(err) = run_tw_v3_capacity_command(&args) {
+            eprintln!("ERROR: {err}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    if cmd == "tw-v3-bench" {
+        if let Err(err) = run_tw_v3_bench_command(&args) {
+            eprintln!("ERROR: {err}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    if cmd == "tw-v3-serve" {
+        if let Err(err) = run_tw_v3_serve_command(&args) {
+            eprintln!("ERROR: {err}");
+            std::process::exit(1);
+        }
         return;
     }
     if cmd == "p71-range" {
@@ -353,37 +749,50 @@ fn main() {
                 .map_err(|e| format!("Failed writing generated_p71.ptx: {e}"))
         }
         "p71-tune" => (|| -> Result<(), String> {
-            for &reg_cap in &[None, Some(168u32), Some(128u32), Some(96u32)] {
-                let engine = P71CudaEngine::with_max_regs(reg_cap)?;
-                let cap_label = match reg_cap {
-                    Some(r) => format!("maxnreg={r}"),
-                    None => "unconstrained (178r)".to_string(),
-                };
+            let engine = P71CudaEngine::new()?;
+            println!(
+                "=== 1. FUSED P71 PTX (178 regs, 0 spills) [{}] ===",
+                engine.device_name
+            );
+            for &(blocks, half_win, steps, dispatches) in &[
+                (92u32, 80u32, 32u32, 4u32),
+                (92u32, 128u32, 16u32, 4u32),
+                (138u32, 64u32, 32u32, 4u32),
+                (184u32, 64u32, 24u32, 4u32),
+            ] {
+                let mb = ((blocks as f64) * 128.0 * ((half_win + 1) as f64) * 32.0) / (1024.0 * 1024.0);
+                let (keys, sec, rate) = engine.benchmark_throughput(blocks, half_win, steps, dispatches)?;
                 println!(
-                    "=== P71 CUDA PTX [{cap_label}] [{}] ===",
-                    engine.device_name
+                    "  FUSED blk={blocks:<3} M={half_win:<3} ({:>3} k/win, L2={mb:>4.1} MB) | {keys:>10} keys in {sec:.3}s => {:>7.2} Mkeys/s ({:.3} Gkeys/s)",
+                    2 * half_win + 1,
+                    rate / 1e6,
+                    rate / 1e9,
                 );
-                for &(blocks, half_win, steps, dispatches) in &[
-                    (92u32, 64u32, 32u32, 4u32),
-                    (92u32, 80u32, 32u32, 4u32),
-                    (92u32, 96u32, 24u32, 4u32),
-                    (92u32, 128u32, 16u32, 4u32),
-                    (138u32, 48u32, 32u32, 4u32),
-                    (138u32, 64u32, 32u32, 4u32),
-                    (138u32, 80u32, 24u32, 4u32),
-                    (184u32, 48u32, 32u32, 4u32),
-                    (184u32, 64u32, 24u32, 4u32),
-                    (230u32, 48u32, 32u32, 4u32),
-                ] {
-                    let mb = ((blocks as f64) * 128.0 * ((half_win + 1) as f64) * 32.0) / (1024.0 * 1024.0);
-                    let (keys, sec, rate) = engine.benchmark_throughput(blocks, half_win, steps, dispatches)?;
-                    println!(
-                        "  blk={blocks:<3} M={half_win:<3} ({:>3} k/win, L2={mb:>4.1} MB) | {keys:>10} keys in {sec:.3}s => {:>7.2} Mkeys/s ({:.3} Gkeys/s)",
-                        2 * half_win + 1,
-                        rate / 1e6,
-                        rate / 1e9,
-                    );
-                }
+            }
+            println!(
+                "=== 2. SPLIT P71 PTX (Pass1 SafeGCD + Pass2 Hash <=128 regs, 4-5 blk/SM) [{}] ===",
+                engine.device_name
+            );
+            for &(blocks, half_win, steps, dispatches) in &[
+                (92u32, 80u32, 32u32, 4u32),
+                (92u32, 128u32, 16u32, 4u32),
+                (138u32, 64u32, 32u32, 4u32),
+                (138u32, 96u32, 16u32, 4u32),
+                (184u32, 48u32, 32u32, 4u32),
+                (184u32, 64u32, 24u32, 4u32),
+                (184u32, 80u32, 16u32, 4u32),
+                (230u32, 48u32, 32u32, 4u32),
+                (230u32, 64u32, 24u32, 4u32),
+                (276u32, 48u32, 24u32, 4u32),
+            ] {
+                let mb = ((blocks as f64) * 128.0 * ((half_win + 1) as f64) * 32.0) / (1024.0 * 1024.0);
+                let (keys, sec, rate) = engine.benchmark_split_throughput(blocks, half_win, steps, dispatches)?;
+                println!(
+                    "  SPLIT blk={blocks:<3} M={half_win:<3} ({:>3} k/win, L2={mb:>4.1} MB) | {keys:>10} keys in {sec:.3}s => {:>7.2} Mkeys/s ({:.3} Gkeys/s)",
+                    2 * half_win + 1,
+                    rate / 1e6,
+                    rate / 1e9,
+                );
             }
             Ok(())
         })(),
@@ -455,17 +864,19 @@ fn main() {
             }
             println!("=== 2. SafeGCD L2-Resident Kangaroo Sweep (RTX 4070 36 MB L2!) ===");
             for &(blocks, batch, steps, dispatches) in &[
-                (92u32, 12u32, 256u32, 4u32),
-                (92u32, 16u32, 256u32, 4u32),
+                (46u32, 32u32, 256u32, 4u32),
+                (46u32, 48u32, 256u32, 4u32),
+                (46u32, 64u32, 128u32, 4u32),
+                (69u32, 24u32, 256u32, 4u32),
+                (69u32, 32u32, 256u32, 4u32),
+                (69u32, 48u32, 128u32, 4u32),
                 (92u32, 24u32, 256u32, 4u32),
-                (138u32, 8u32, 256u32, 4u32),
-                (138u32, 12u32, 256u32, 4u32),
+                (92u32, 26u32, 256u32, 4u32),
+                (92u32, 32u32, 256u32, 4u32),
+                (92u32, 48u32, 128u32, 4u32),
                 (138u32, 16u32, 256u32, 4u32),
-                (184u32, 8u32, 256u32, 4u32),
-                (184u32, 12u32, 256u32, 4u32),
+                (138u32, 24u32, 128u32, 4u32),
                 (184u32, 16u32, 256u32, 4u32),
-                (184u32, 24u32, 128u32, 4u32),
-                (184u32, 32u32, 128u32, 4u32),
             ] {
                 let mb = ((blocks as f64) * 128.0 * (batch as f64) * 116.0) / (1024.0 * 1024.0);
                 let (name, ops, sec, rate) =

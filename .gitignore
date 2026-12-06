@@ -7,5 +7,6 @@ kangaroo_rs/target/
 tools/pari/*.exe
 tools/lattice/*.exe
 data/scanned_ranges_p71.json
+data/kangaroo/
 reports/p71_found_key.txt
 *.log

@@ -41,15 +41,21 @@ struct CudaDpRecord {
     pad: u64,
 }
 
+pub(crate) const CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT: i32 = 16;
+pub(crate) const CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES: i32 = 8;
+
 type CuInitFn = unsafe extern "C" fn(u32) -> i32;
+type CuDeviceGetCountFn = unsafe extern "C" fn(*mut i32) -> i32;
 type CuDeviceGetFn = unsafe extern "C" fn(*mut i32, i32) -> i32;
 type CuDeviceGetNameFn = unsafe extern "C" fn(*mut u8, i32, i32) -> i32;
+type CuDeviceGetAttributeFn = unsafe extern "C" fn(*mut i32, i32, i32) -> i32;
 type CuCtxCreateFn = unsafe extern "C" fn(*mut *mut c_void, u32, i32) -> i32;
 type CuCtxDestroyFn = unsafe extern "C" fn(*mut c_void) -> i32;
 type CuModuleLoadDataExFn =
     unsafe extern "C" fn(*mut *mut c_void, *const c_void, u32, *mut u32, *mut *mut c_void) -> i32;
 type CuModuleUnloadFn = unsafe extern "C" fn(*mut c_void) -> i32;
 type CuModuleGetFunctionFn = unsafe extern "C" fn(*mut *mut c_void, *mut c_void, *const u8) -> i32;
+type CuFuncSetAttributeFn = unsafe extern "C" fn(*mut c_void, i32, i32) -> i32;
 type CuMemAllocFn = unsafe extern "C" fn(*mut u64, usize) -> i32;
 type CuMemFreeFn = unsafe extern "C" fn(u64) -> i32;
 type CuMemcpyHtoDFn = unsafe extern "C" fn(u64, *const c_void, usize) -> i32;
@@ -73,13 +79,16 @@ type CuCtxSynchronizeFn = unsafe extern "C" fn() -> i32;
 pub(crate) struct CudaApi {
     _lib: Library,
     pub(crate) cu_init: CuInitFn,
+    pub(crate) cu_device_get_count: CuDeviceGetCountFn,
     pub(crate) cu_device_get: CuDeviceGetFn,
     pub(crate) cu_device_get_name: CuDeviceGetNameFn,
+    pub(crate) cu_device_get_attribute: CuDeviceGetAttributeFn,
     pub(crate) cu_ctx_create: CuCtxCreateFn,
     pub(crate) cu_ctx_destroy: CuCtxDestroyFn,
     pub(crate) cu_module_load_data_ex: CuModuleLoadDataExFn,
     pub(crate) cu_module_unload: CuModuleUnloadFn,
     pub(crate) cu_module_get_function: CuModuleGetFunctionFn,
+    pub(crate) cu_func_set_attribute: CuFuncSetAttributeFn,
     pub(crate) cu_mem_alloc: CuMemAllocFn,
     pub(crate) cu_mem_free: CuMemFreeFn,
     pub(crate) cu_memcpy_htod: CuMemcpyHtoDFn,
@@ -101,9 +110,13 @@ impl CudaApi {
                     .map_err(|e| format!("Missing CUDA symbol {:?}: {e}", std::str::from_utf8(name)))
             };
             let cu_init: CuInitFn = std::mem::transmute(load_sym(b"cuInit\0")?);
+            let cu_device_get_count: CuDeviceGetCountFn =
+                std::mem::transmute(load_sym(b"cuDeviceGetCount\0")?);
             let cu_device_get: CuDeviceGetFn = std::mem::transmute(load_sym(b"cuDeviceGet\0")?);
             let cu_device_get_name: CuDeviceGetNameFn =
                 std::mem::transmute(load_sym(b"cuDeviceGetName\0")?);
+            let cu_device_get_attribute: CuDeviceGetAttributeFn =
+                std::mem::transmute(load_sym(b"cuDeviceGetAttribute\0")?);
             let cu_ctx_create: CuCtxCreateFn = std::mem::transmute(load_sym(b"cuCtxCreate_v2\0")?);
             let cu_ctx_destroy: CuCtxDestroyFn =
                 std::mem::transmute(load_sym(b"cuCtxDestroy_v2\0")?);
@@ -113,6 +126,8 @@ impl CudaApi {
                 std::mem::transmute(load_sym(b"cuModuleUnload\0")?);
             let cu_module_get_function: CuModuleGetFunctionFn =
                 std::mem::transmute(load_sym(b"cuModuleGetFunction\0")?);
+            let cu_func_set_attribute: CuFuncSetAttributeFn =
+                std::mem::transmute(load_sym(b"cuFuncSetAttribute\0")?);
             let cu_mem_alloc: CuMemAllocFn = std::mem::transmute(load_sym(b"cuMemAlloc_v2\0")?);
             let cu_mem_free: CuMemFreeFn = std::mem::transmute(load_sym(b"cuMemFree_v2\0")?);
             let cu_memcpy_htod: CuMemcpyHtoDFn =
@@ -129,13 +144,16 @@ impl CudaApi {
             Ok(Self {
                 _lib: lib,
                 cu_init,
+                cu_device_get_count,
                 cu_device_get,
                 cu_device_get_name,
+                cu_device_get_attribute,
                 cu_ctx_create,
                 cu_ctx_destroy,
                 cu_module_load_data_ex,
                 cu_module_unload,
                 cu_module_get_function,
+                cu_func_set_attribute,
                 cu_mem_alloc,
                 cu_mem_free,
                 cu_memcpy_htod,
@@ -146,6 +164,49 @@ impl CudaApi {
             })
         }
     }
+}
+
+pub struct CudaDeviceInfo {
+    pub index: i32,
+    pub name: String,
+    pub sm_count: i32,
+}
+
+pub fn list_cuda_devices() -> Result<Vec<CudaDeviceInfo>, String> {
+    let api = CudaApi::load()?;
+    check_cu(unsafe { (api.cu_init)(0) }, "cuInit")?;
+    let mut count: i32 = 0;
+    check_cu(unsafe { (api.cu_device_get_count)(&mut count) }, "cuDeviceGetCount")?;
+    let mut devices = Vec::with_capacity(count.max(0) as usize);
+    for idx in 0..count {
+        let mut dev: i32 = 0;
+        check_cu(unsafe { (api.cu_device_get)(&mut dev, idx) }, "cuDeviceGet")?;
+        let mut name_buf = [0u8; 128];
+        check_cu(
+            unsafe { (api.cu_device_get_name)(name_buf.as_mut_ptr(), name_buf.len() as i32, dev) },
+            "cuDeviceGetName",
+        )?;
+        let name = CStr::from_bytes_until_nul(&name_buf)
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| format!("NVIDIA CUDA GPU #{idx}"));
+        let mut sm_count: i32 = 0;
+        check_cu(
+            unsafe {
+                (api.cu_device_get_attribute)(
+                    &mut sm_count,
+                    CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT,
+                    dev,
+                )
+            },
+            "cuDeviceGetAttribute(MULTIPROCESSOR_COUNT)",
+        )?;
+        devices.push(CudaDeviceInfo {
+            index: idx,
+            name,
+            sm_count,
+        });
+    }
+    Ok(devices)
 }
 
 pub(crate) fn check_cu(code: i32, context: &str) -> Result<(), String> {
@@ -879,7 +940,7 @@ impl Drop for CudaKangarooEngine {
 }
 
 fn choose_cuda_launch_geometry(bits: u32) -> (u32, u32, u32, u32) {
-    // L2-resident sweet spot on RTX 4070 (36 MB L2): 92 blocks x 128 threads x 26 batch = 33.9 MB -> >2.0 Gops/s!
+    // L2-resident sweet spot on RTX 4070 (36 MB L2): 92 blocks x 128 threads x 24 batch = 31.3 MB -> 2.347 Gops/s!
     if bits <= 28 {
         (1, 8, 16, 4)
     } else if bits <= 36 {
@@ -893,9 +954,9 @@ fn choose_cuda_launch_geometry(bits: u32) -> (u32, u32, u32, u32) {
     } else if bits <= 62 {
         (92, 24, 192, 11)
     } else if bits <= 66 {
-        (92, 26, 256, 12)
+        (92, 24, 256, 12)
     } else {
-        (92, 26, 256, 14)
+        (92, 24, 256, 14)
     }
 }
 

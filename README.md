@@ -2,21 +2,24 @@
 
 Rust 2024 · CUDA PTX `sm_89` · C++17 · Python 3.11+ · MIT OR Apache-2.0
 
-Inline Ada Lovelace (`sm_89`) CUDA PTX engines for secp256k1 Pollard's Kangaroo and Bitcoin Puzzle #71 P2PKH scanning, compiled and JIT-loaded directly from Rust via `nvcuda.dll` with no `nvcc` or MSVC toolchain. Includes an async `btcpuzzle.info` pool worker, a native C++17 BKZ-20 lattice reducer, and ten reproducible cryptanalysis reports on the Bitcoin Puzzle Challenge (#1–#160).
+Inline Ada Lovelace (`sm_89`) CUDA PTX engines for secp256k1 Pollard's Kangaroo, `btcpuzzle.info` `tw-v3` Shared Kangaroo (Puzzle #140), and Bitcoin Puzzle #71 P2PKH scanning, compiled and JIT-loaded directly from Rust via `nvcuda.dll` with no `nvcc` or MSVC toolchain. Includes async `btcpuzzle.info` pool workers (solo range + shared `#140` DP submission), multi-GPU range splitting, a native C++17 BKZ-20 lattice reducer, and ten reproducible cryptanalysis reports on the Bitcoin Puzzle Challenge (#1–#160).
 
 ## Components
 
-- **Kangaroo PTX (`kangaroo_rs/src/ptx_gen.rs`)** — secp256k1 bounded-interval ECDLP solver using Bernstein–Yang SafeGCD 12×62, $P \sim -P$ equivalence classes, and deterministic 2-cycle/4-cycle escape (`0 spills · 114 regs`).
-- **Puzzle #71 PTX (`kangaroo_rs/src/p71_ptx.rs`)** — contiguous `C ± i·G` dual-key scanner combining secp256k1 addition, single-block 33-byte SHA-256, single-block 32-byte RIPEMD-160 with early `h0` reject, and a 2-stage 64-bit register Bloom filter for 1–16 simultaneous target and proof-of-work addresses (`0 spills · 178 regs`).
-- **Pool worker (`pool/pool_client.py`)** — async HTTP client supporting the `btcpuzzle.info` header protocol (`GET/PUT /puzzle/{bits}/range`, SHA-256 `HashedProofKey`), a generic JSON REST protocol, and a non-overlapping local range ledger.
+- **Kangaroo PTX (`kangaroo_rs/src/ptx_gen.rs`)** — secp256k1 bounded-interval ECDLP solver using warp-uniform early-exit Bernstein–Yang SafeGCD (`k ∈ {9,10,11,12}`), $P \sim -P$ equivalence classes, and deterministic 2-cycle/4-cycle escape (`114 regs · 0 spills`).
+- **`tw-v3` Shared Kangaroo PTX (`kangaroo_rs/src/tw_v3_ptx.rs`, `src/tw_v3.rs`)** — bit-exact `btcpuzzle.info` negation-map engine for Puzzle #140: 512 server jumps in 40 KB dynamic shared memory, history-free look-ahead 2-cycle avoidance (`undoes`), 160-bit signed distances, Brent cycle checkpoints, CPU `verify_dp` + `verify_audit` self-check, single-DMA GPU scatter reseed, and atomic `BPKC3` checkpointing (`140 regs · 0 spills`).
+- **Split-Kernel Puzzle #71 PTX (`kangaroo_rs/src/p71_ptx.rs`, `src/p71_cuda.rs`)** — contiguous `C ± i·G` dual-key scanner splitting SafeGCD (`104 regs`) and SHA-256 + RIPEMD-160 + 2-stage 64-bit Bloom (`118 regs · 0 spills`, 5 blocks/SM) for 1–16 simultaneous target/PoW addresses with multi-GPU `--device 0|0,1|all` partitioning.
+- **Async Pool Workers (`pool/pool_client.py`, `pool/kangaroo_pool_client.py`)** — async `httpx` clients for `btcpuzzle.info` solo range scanning (`GET/PUT /puzzle/{bits}/range`, `HashedProofKey`), `#140` shared Kangaroo DP streaming (`GET /params`, `GET /job`, `POST /dp`), generic JSON REST pools, and a non-overlapping local range ledger.
 - **Lattice and algebra stack (`tools/lattice/`, `analysis/`)** — standalone C++17 LLL/DeepLLL/BKZ-20 binary with 640-bit `FloatMP` and unimodularity verification, plus PARI/GP 2.19, `gmpy2`, `sympy`, and `galois` audit scripts.
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-    Pool["pool_client.py"] -->|"p71-range JSON"| Rust["kangaroo_rs"]
-    Pool <--> Ledger["Local ledger"]
+    Solo["pool_client.py (#71)"] -->|"p71-range JSON"| Rust["kangaroo_rs"]
+    Shared["kangaroo_pool_client.py (#140)"] <-->|"tw-v3-serve JSONL"| Rust
+    Solo <--> Ledger["Local ledger"]
+    Shared <--> Ckpt["BPKC3 checkpoint + journal"]
     Rust -->|"inline sm_89 PTX"| Driver["nvcuda.dll"]
 
     PARI["PARI/GP 2.19"] --> Reports["reports/ (10 audits)"]
@@ -26,7 +29,7 @@ flowchart LR
 
 ## RTX 4070 Benchmarks
 
-All measurements were taken on a single NVIDIA GeForce RTX 4070 (`sm_89`, 46 SMs, 36 MB L2).
+All measurements were taken on a single NVIDIA GeForce RTX 4070 (`sm_89`, 46 SMs, 36 MB L2) at `P0` boost clocks.
 
 ### Kernel throughput
 
@@ -34,31 +37,34 @@ All measurements were taken on a single NVIDIA GeForce RTX 4070 (`sm_89`, 46 SMs
 |:---|:---|:---|:---|---:|---:|
 | `kangaroo_cpu` | EC add (Montgomery batch) | Rust `rayon` (12 threads) | — | 38.99&nbsp;Mops/s | 1.0× |
 | `kangaroo_gpu` | EC add (32-bit limbs) | `wgpu` WGSL (DX12) | — | 136.13&nbsp;Mops/s | 3.5× |
-| `kangaroo_cuda` | EC add (`P ~ -P`, SafeGCD) | Inline PTX `sm_89` | `114 regs · 0 spills` | 2,157.71&nbsp;Mops/s | 55.3× |
-| `p71_cuda` | EC + SHA-256 + RIPEMD-160 + Bloom | Inline PTX `sm_89` | `178 regs · 0 spills` | 2,321.21&nbsp;Mkeys/s | — |
+| `tw_v3_cuda` | `#140` `tw-v3` (512 jumps, 40 KB smem) | Inline PTX `sm_89` | `140 regs · 0 spills` | 2,212.27&nbsp;Mops/s | 56.7× |
+| `kangaroo_cuda` | EC add (`P ~ -P`, early-exit SafeGCD) | Inline PTX `sm_89` | `114 regs · 0 spills` | 2,347.06&nbsp;Mops/s | 60.2× |
+| `p71_cuda` (split) | EC + SHA-256 + RIPEMD-160 + Bloom | Inline PTX `sm_89` | `104 / 118 regs · 0 spills` | 2,300.25&nbsp;Mkeys/s | — |
 
-### Verified blind runs
+### Verified blind runs and live pool tests
 
 Every puzzle solve below received only the target public key (Kangaroo) or Base58Check address (`p71`), with recovered keys verified locally against `k·G` and ground truth.
 
 | Puzzle | Mode | Key (hex) | Time (s) | Rate | Details |
 |---:|:---|:---|---:|---:|:---|
-| #24 | `p71-solve` (address) | `dc2a04` | 0.005 | 1.22&nbsp;Gkeys/s | 4-target PoW: 4/4 in 0.005s |
+| #24 | `p71-solve` (address) | `dc2a04` | 0.003 | 1.80&nbsp;Gkeys/s | 4-target PoW: 4/4 in 0.005s (1.90&nbsp;Gkeys/s) |
 | #32 | `p71-solve` (address) | `b862a62e` | 0.286 | 2.05&nbsp;Gkeys/s | WIF `KwDi…MYTd` |
-| #38 | `btcpuzzle_info` live pool | — | 1.914 | 2.25&nbsp;Gkeys/s | Range `3C` (7 targets), 6/6 PoW `isSuccess: true` |
+| #38 | `btcpuzzle_info` live solo | — | 1.914 | 2.25&nbsp;Gkeys/s | Range `3C` (7 targets), 6/6 PoW `isSuccess: true` |
 | #56 | `solve cuda sota` (pubkey) | `9d18b63ac4ffdf` | 0.138 | 1.18&nbsp;Gops/s | $c = 0.86$, `dp=10` |
 | #60 | `solve cuda sota` (pubkey) | `fc07a1825367bbe` | 1.430 | 1.56&nbsp;Gops/s | $c = 2.93$, `dp=11` |
 | #64 | `solve cuda sota` (pubkey) | `f7051f27b09112d4` | 1.589 | 1.87&nbsp;Gops/s | $c = 0.98$, `dp=12` |
 | #65 | `solve cuda sota` (pubkey) | `1a838b13505b26867` | 3.360 | 1.84&nbsp;Gops/s | $c = 1.44$, `dp=12` |
 | #70 | `solve cuda sota` (pubkey) | `349b84b6431a6c4ef1` | 33.424 | 1.97&nbsp;Gops/s | $c = 2.70$, 3.99M DPs, `dp=14` |
 | #71 | `p71-scan` / `local_ledger` | — | 10.030 | 2.27&nbsp;Gkeys/s | 22.76B keys scanned; $2^{45}$ chunk in ~4.3h |
+| #140 | `btcpuzzle_info` live `tw-v3` | — | 96.190 | 2.21&nbsp;Gops/s peak | 146.4B ops, 3/3 DPs accepted (`0` invalid/dup), 0.25s `BPKC3` resume |
 
 ### PTX design notes
 
-- **SafeGCD 12×62 inversion** cuts field inversion multiplications by ~11.6× versus Fermat $a^{p-2}$, keeping Montgomery prefix buffers inside the 36 MB L2 cache instead of hitting GDDR6X bandwidth.
-- **Dual-key `C ± i·G` batching** keeps each thread's center point `C` in registers and `[STRIDE_G, 1·G..128·G]` in 8.5 KB of shared memory, scanning 257 contiguous keys per SafeGCD call.
+- **Warp-uniform early-exit SafeGCD** exits at $k \in \{9,10,11,12\}$ via `activemask.b32` + `vote.sync.all.pred`, reaching 89.6% of the zero-memory ALU roofline (`2.347 / 2.618 Gops/s`) while keeping Montgomery prefix buffers inside the 36 MB L2 cache.
+- **Split-kernel Puzzle #71 pipeline** separates SafeGCD (`p71_pass1_safegcd`, 104 regs) from hashing (`p71_pass2_hash`, 118 regs, 0 spills), increasing occupancy to 5 blocks/SM (`blk=230, M=64`) and scaling across GPUs via `--device 0|0,1|all`.
+- **120-byte hot SoA `tw-v3` state** packs `(ahead, frozen, d_neg, neg_e, quiet)` into a single 4-byte `u32` and isolates `checks`, `anchor`, and `last_audit` into cold buffers untouched on 99.6% of steps, fitting 282,624 kangaroos in 32.3 MB of L2 alongside 40 KB dynamic shared memory for 512 server jumps.
 - **Specialized single-block hashing** maps 33-byte pubkey SHA-256 and 32-byte RIPEMD-160 onto `shf.r.wrap.b32`, `prmt.b32`, and `lop3.b32`, folds 50% of zero/constant padding words at codegen time, and skips the final 3 RIPEMD-160 rounds whenever `h0` misses the 2-stage 64-bit Bloom filter.
-- **Anti-2/4-cycle state** packs `(last_j, last2_j)` into `meta` bits `16..31` to prevent abelian 4-cycles under $P \sim -P$ equivalence classes at $2^{35}+$ step horizons.
+- **Anti-2/4-cycle state** packs `(last_j, last2_j)` into `meta` bits `16..31` for solo SOTA walks and implements history-free `tw-v3` look-ahead (`undoes`) + Brent cycle checkpoints for shared `#140` walks.
 
 ## Cryptanalysis Summary
 
@@ -102,16 +108,18 @@ uv run python -m analysis.verify_algebra_stack
 Set-Location kangaroo_rs
 cargo test --release
 
+.\target\release\kangaroo_rs.exe devices
 .\target\release\kangaroo_rs.exe benchmark
 .\target\release\kangaroo_rs.exe ptx-tune
 .\target\release\kangaroo_rs.exe p71-tune
+.\target\release\kangaroo_rs.exe tw-v3-bench
 
 .\target\release\kangaroo_rs.exe solve 70 cuda sota
 .\target\release\kangaroo_rs.exe p71-solve 32
 .\target\release\kangaroo_rs.exe p71-scan 10
 ```
 
-### Pool worker and local ledger
+### Pool workers and local ledger
 
 ```powershell
 # Offline E2E test (generic_rest + btcpuzzle_info + real GPU PoW + anti-leak check)
@@ -120,8 +128,11 @@ uv run python -m pool.mock_pool_server
 # Live test on btcpuzzle.info puzzle #38 (set POOL_USER_TOKEN and POOL_WORKER_NAME in .env)
 uv run python -m pool.pool_client --provider btcpuzzle_info --bits 38 --max-ranges 1
 
-# Continuous Puzzle #71 worker on btcpuzzle.info (progress every 5s)
-uv run python -m pool.pool_client --provider btcpuzzle_info --bits 71 --max-ranges 0
+# Continuous Puzzle #71 worker on btcpuzzle.info (supports multi-GPU via --device 0,1 or all)
+uv run python -m pool.pool_client --provider btcpuzzle_info --bits 71 --device all --max-ranges 0
+
+# Continuous Puzzle #140 tw-v3 Shared Kangaroo worker on btcpuzzle.info (BPKC3 checkpoint + DP journal)
+uv run python -m pool.kangaroo_pool_client --bits 140 --device 0
 
 # Solo non-overlapping local ledger (persisted in data/scanned_ranges_p71.json)
 uv run python -m pool.pool_client --provider local_ledger --chunk-bits 34 --max-ranges 0
@@ -151,8 +162,8 @@ uv run python -m analysis.summarize_benchmark
 
 ```text
 btcpuzzle-ptx-cryptanalysis/
-├── kangaroo_rs/src/     # Rust + WGSL + inline sm_89 PTX engines (ptx_gen.rs, p71_ptx.rs, hash160.rs)
-├── pool/                # Async HTTP pool client (btcpuzzle_info, generic_rest, local_ledger) + E2E harness
+├── kangaroo_rs/src/     # Rust + WGSL + inline sm_89 PTX engines (ptx_gen.rs, p71_ptx.rs, tw_v3_ptx.rs, tw_v3.rs)
+├── pool/                # Async pool clients (#71 solo + #140 tw-v3 shared + local_ledger) & E2E harness
 ├── tools/lattice/       # C++17 BigInt + 640-bit FloatMP LLL/DeepLLL/BKZ-20 reducer
 ├── analysis/            # Dataset verifier, PARI/GP scripts, and algebraic cryptanalysis modules
 ├── reports/             # 10 verified English audit and benchmark reports (.md + .json)

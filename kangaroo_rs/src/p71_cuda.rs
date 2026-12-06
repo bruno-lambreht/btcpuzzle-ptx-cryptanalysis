@@ -27,8 +27,8 @@ use crate::p71_ptx::{
 };
 use crate::point::{AffinePoint, scalar_mul_gen};
 
-pub const DEFAULT_P71_BLOCKS: u32 = 92;
-pub const DEFAULT_P71_HALF_WINDOW: u32 = 128;
+pub const DEFAULT_P71_BLOCKS: u32 = 230;
+pub const DEFAULT_P71_HALF_WINDOW: u32 = 64;
 pub const DEFAULT_P71_STEPS_PER_DISPATCH: u32 = 32;
 const P71_DISPATCHES_PER_RANDOM_SUBRANGE: u64 = 128;
 const P71_FOUND_OUTPUT_REL_PATH: &str = "../reports/p71_found_key.txt";
@@ -163,22 +163,26 @@ pub struct P71CudaEngine {
     ctx: *mut c_void,
     module: *mut c_void,
     search_kernel: *mut c_void,
+    pass1_kernel: *mut c_void,
+    pass2_kernel: *mut c_void,
     #[cfg(test)]
     test_hash160_kernel: *mut c_void,
+    pub device_id: i32,
     pub device_name: String,
+    pub sm_count: i32,
 }
 
 impl P71CudaEngine {
     pub fn new() -> Result<Self, String> {
-        Self::with_max_regs(None)
+        Self::for_device(0, None)
     }
 
-    pub fn with_max_regs(max_regs: Option<u32>) -> Result<Self, String> {
+    pub fn for_device(device_id: i32, max_regs: Option<u32>) -> Result<Self, String> {
         let api = CudaApi::load()?;
         check_cu(unsafe { (api.cu_init)(0) }, "cuInit")?;
 
         let mut dev: i32 = 0;
-        check_cu(unsafe { (api.cu_device_get)(&mut dev, 0) }, "cuDeviceGet")?;
+        check_cu(unsafe { (api.cu_device_get)(&mut dev, device_id) }, "cuDeviceGet")?;
 
         let mut name_buf = [0u8; 128];
         check_cu(
@@ -187,7 +191,16 @@ impl P71CudaEngine {
         )?;
         let device_name = CStr::from_bytes_until_nul(&name_buf)
             .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_else(|_| "NVIDIA CUDA GPU".to_string());
+            .unwrap_or_else(|_| format!("NVIDIA CUDA GPU #{device_id}"));
+
+        let mut sm_count: i32 = 46;
+        let _ = unsafe {
+            (api.cu_device_get_attribute)(
+                &mut sm_count,
+                crate::kangaroo_cuda::CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT,
+                dev,
+            )
+        };
 
         let mut ctx: *mut c_void = ptr::null_mut();
         check_cu(unsafe { (api.cu_ctx_create)(&mut ctx, 0, dev) }, "cuCtxCreate_v2")?;
@@ -243,6 +256,30 @@ impl P71CudaEngine {
             "cuModuleGetFunction(p71_search_kernel)",
         )?;
 
+        let mut pass1_kernel: *mut c_void = ptr::null_mut();
+        check_cu(
+            unsafe {
+                (api.cu_module_get_function)(
+                    &mut pass1_kernel,
+                    module,
+                    b"p71_pass1_safegcd\0".as_ptr(),
+                )
+            },
+            "cuModuleGetFunction(p71_pass1_safegcd)",
+        )?;
+
+        let mut pass2_kernel: *mut c_void = ptr::null_mut();
+        check_cu(
+            unsafe {
+                (api.cu_module_get_function)(
+                    &mut pass2_kernel,
+                    module,
+                    b"p71_pass2_hash\0".as_ptr(),
+                )
+            },
+            "cuModuleGetFunction(p71_pass2_hash)",
+        )?;
+
         #[cfg(test)]
         let mut test_hash160_kernel: *mut c_void = ptr::null_mut();
         #[cfg(test)]
@@ -262,9 +299,13 @@ impl P71CudaEngine {
             ctx,
             module,
             search_kernel,
+            pass1_kernel,
+            pass2_kernel,
             #[cfg(test)]
             test_hash160_kernel,
+            device_id,
             device_name,
+            sm_count,
         })
     }
 
@@ -453,6 +494,154 @@ impl P71CudaEngine {
         Ok((total_keys, elapsed, (total_keys as f64) / elapsed.max(1e-9)))
     }
 
+    pub fn benchmark_split_throughput(
+        &self,
+        num_blocks: u32,
+        half_window: u32,
+        steps_per_dispatch: u32,
+        dispatches: u32,
+    ) -> Result<(u64, f64, f64), String> {
+        let num_threads = (num_blocks * P71_CUDA_BLOCK_SIZE) as usize;
+        let g_table = build_g_table(half_window as usize)?;
+        let window_size = (2 * half_window + 1) as u64;
+        let lane_stride = (window_size as u128) * (steps_per_dispatch as u128) * ((dispatches + 2) as u128);
+        let first_center: u128 = (1u128 << 70) + (half_window as u128);
+        let (cx_lo, cx_hi, cy_lo, cy_hi) =
+            build_center_points_soa(first_center, lane_stride, num_threads);
+
+        let dummy_target = [[0xABu8; 20]];
+        let (target_words, bloom_a, bloom_b) = prepare_target_words_and_bloom(&dummy_target)?;
+
+        let d_gtab = DeviceBuffer::alloc(&self.api, g_table.len() * std::mem::size_of::<GTableEntry>())?;
+        let d_cx_lo = DeviceBuffer::alloc(&self.api, num_threads * 16)?;
+        let d_cx_hi = DeviceBuffer::alloc(&self.api, num_threads * 16)?;
+        let d_cy_lo = DeviceBuffer::alloc(&self.api, num_threads * 16)?;
+        let d_cy_hi = DeviceBuffer::alloc(&self.api, num_threads * 16)?;
+        let pref_slots = num_threads * ((half_window as usize) + 1);
+        let d_pref_lo = DeviceBuffer::alloc(&self.api, pref_slots * 16)?;
+        let d_pref_hi = DeviceBuffer::alloc(&self.api, pref_slots * 16)?;
+        let d_inv_lo = DeviceBuffer::alloc(&self.api, num_threads * 16)?;
+        let d_inv_hi = DeviceBuffer::alloc(&self.api, num_threads * 16)?;
+        let d_targets = DeviceBuffer::alloc(&self.api, target_words.len() * 20)?;
+        let d_flag = DeviceBuffer::alloc(&self.api, 4)?;
+        let d_fout = DeviceBuffer::alloc(
+            &self.api,
+            P71_MAX_FOUND_RECORDS * std::mem::size_of::<FoundRecord>(),
+        )?;
+
+        d_gtab.upload_slice(&g_table)?;
+        d_cx_lo.upload_slice(&cx_lo)?;
+        d_cx_hi.upload_slice(&cx_hi)?;
+        d_cy_lo.upload_slice(&cy_lo)?;
+        d_cy_hi.upload_slice(&cy_hi)?;
+        d_targets.upload_slice(&target_words)?;
+        d_flag.zero_u32(1)?;
+
+        let mut p_gtab = d_gtab.ptr;
+        let mut p_cx_lo = d_cx_lo.ptr;
+        let mut p_cx_hi = d_cx_hi.ptr;
+        let mut p_cy_lo = d_cy_lo.ptr;
+        let mut p_cy_hi = d_cy_hi.ptr;
+        let mut p_pref_lo = d_pref_lo.ptr;
+        let mut p_pref_hi = d_pref_hi.ptr;
+        let mut p_inv_lo = d_inv_lo.ptr;
+        let mut p_inv_hi = d_inv_hi.ptr;
+        let mut p_targets = d_targets.ptr;
+        let mut p_flag = d_flag.ptr;
+        let mut p_fout = d_fout.ptr;
+        let mut p_nt = num_threads as u32;
+        let mut p_hw = half_window;
+        let mut p_step_idx: u32 = 0;
+        let mut p_ntgt = target_words.len() as u32;
+        let mut p_ba = bloom_a;
+        let mut p_bb = bloom_b;
+
+        let mut args1: [*mut c_void; 9] = [
+            (&mut p_gtab as *mut u64).cast(),
+            (&mut p_cx_lo as *mut u64).cast(),
+            (&mut p_cx_hi as *mut u64).cast(),
+            (&mut p_pref_lo as *mut u64).cast(),
+            (&mut p_pref_hi as *mut u64).cast(),
+            (&mut p_inv_lo as *mut u64).cast(),
+            (&mut p_inv_hi as *mut u64).cast(),
+            (&mut p_nt as *mut u32).cast(),
+            (&mut p_hw as *mut u32).cast(),
+        ];
+
+        let mut args2: [*mut c_void; 18] = [
+            (&mut p_gtab as *mut u64).cast(),
+            (&mut p_cx_lo as *mut u64).cast(),
+            (&mut p_cx_hi as *mut u64).cast(),
+            (&mut p_cy_lo as *mut u64).cast(),
+            (&mut p_cy_hi as *mut u64).cast(),
+            (&mut p_pref_lo as *mut u64).cast(),
+            (&mut p_pref_hi as *mut u64).cast(),
+            (&mut p_inv_lo as *mut u64).cast(),
+            (&mut p_inv_hi as *mut u64).cast(),
+            (&mut p_targets as *mut u64).cast(),
+            (&mut p_flag as *mut u64).cast(),
+            (&mut p_fout as *mut u64).cast(),
+            (&mut p_nt as *mut u32).cast(),
+            (&mut p_hw as *mut u32).cast(),
+            (&mut p_step_idx as *mut u32).cast(),
+            (&mut p_ntgt as *mut u32).cast(),
+            (&mut p_ba as *mut u64).cast(),
+            (&mut p_bb as *mut u64).cast(),
+        ];
+
+        // Warmup
+        for _ in 0..2 {
+            check_cu(
+                unsafe {
+                    (self.api.cu_launch_kernel)(
+                        self.pass1_kernel, num_blocks, 1, 1, P71_CUDA_BLOCK_SIZE, 1, 1, 0,
+                        ptr::null_mut(), args1.as_mut_ptr(), ptr::null_mut(),
+                    )
+                },
+                "p71 split warmup p1",
+            )?;
+            check_cu(
+                unsafe {
+                    (self.api.cu_launch_kernel)(
+                        self.pass2_kernel, num_blocks, 1, 1, P71_CUDA_BLOCK_SIZE, 1, 1, 0,
+                        ptr::null_mut(), args2.as_mut_ptr(), ptr::null_mut(),
+                    )
+                },
+                "p71 split warmup p2",
+            )?;
+        }
+        check_cu(unsafe { (self.api.cu_ctx_synchronize)() }, "p71 split warmup sync")?;
+
+        let started = Instant::now();
+        let total_steps = steps_per_dispatch * dispatches;
+        for s in 0..total_steps {
+            p_step_idx = s;
+            let _ = p_step_idx;
+            check_cu(
+                unsafe {
+                    (self.api.cu_launch_kernel)(
+                        self.pass1_kernel, num_blocks, 1, 1, P71_CUDA_BLOCK_SIZE, 1, 1, 0,
+                        ptr::null_mut(), args1.as_mut_ptr(), ptr::null_mut(),
+                    )
+                },
+                "p71 split p1",
+            )?;
+            check_cu(
+                unsafe {
+                    (self.api.cu_launch_kernel)(
+                        self.pass2_kernel, num_blocks, 1, 1, P71_CUDA_BLOCK_SIZE, 1, 1, 0,
+                        ptr::null_mut(), args2.as_mut_ptr(), ptr::null_mut(),
+                    )
+                },
+                "p71 split p2",
+            )?;
+        }
+        check_cu(unsafe { (self.api.cu_ctx_synchronize)() }, "p71 split bench sync")?;
+        let elapsed = started.elapsed().as_secs_f64();
+        let total_keys = (num_threads as u64) * window_size * (total_steps as u64);
+        Ok((total_keys, elapsed, (total_keys as f64) / elapsed.max(1e-9)))
+    }
+
     /// Exhaustively scans `[range_start, range_end]` simultaneously against `1..=16` HASH160 targets
     /// (e.g., 1 real Puzzle #71 target + up to 15 pool Proof-of-Work addresses).
     pub fn scan_contiguous_multi_target(
@@ -498,6 +687,8 @@ impl P71CudaEngine {
         let pref_slots = num_threads * ((half_window as usize) + 1);
         let d_pref_lo = DeviceBuffer::alloc(&self.api, pref_slots * 16)?;
         let d_pref_hi = DeviceBuffer::alloc(&self.api, pref_slots * 16)?;
+        let d_inv_lo = DeviceBuffer::alloc(&self.api, num_threads * 16)?;
+        let d_inv_hi = DeviceBuffer::alloc(&self.api, num_threads * 16)?;
         let d_targets = DeviceBuffer::alloc(&self.api, target_words.len() * 20)?;
         let d_flag = DeviceBuffer::alloc(&self.api, 4)?;
         let d_fout = DeviceBuffer::alloc(
@@ -520,17 +711,31 @@ impl P71CudaEngine {
         let mut p_cy_hi = d_cy_hi.ptr;
         let mut p_pref_lo = d_pref_lo.ptr;
         let mut p_pref_hi = d_pref_hi.ptr;
+        let mut p_inv_lo = d_inv_lo.ptr;
+        let mut p_inv_hi = d_inv_hi.ptr;
         let mut p_targets = d_targets.ptr;
         let mut p_flag = d_flag.ptr;
         let mut p_fout = d_fout.ptr;
         let mut p_nt = num_threads as u32;
         let mut p_hw = half_window;
-        let mut p_steps = steps_per_dispatch;
+        let mut p_step_idx: u32 = 0;
         let mut p_ntgt = target_words.len() as u32;
         let mut p_ba = bloom_a;
         let mut p_bb = bloom_b;
 
-        let mut args: [*mut c_void; 16] = [
+        let mut args1: [*mut c_void; 9] = [
+            (&mut p_gtab as *mut u64).cast(),
+            (&mut p_cx_lo as *mut u64).cast(),
+            (&mut p_cx_hi as *mut u64).cast(),
+            (&mut p_pref_lo as *mut u64).cast(),
+            (&mut p_pref_hi as *mut u64).cast(),
+            (&mut p_inv_lo as *mut u64).cast(),
+            (&mut p_inv_hi as *mut u64).cast(),
+            (&mut p_nt as *mut u32).cast(),
+            (&mut p_hw as *mut u32).cast(),
+        ];
+
+        let mut args2: [*mut c_void; 18] = [
             (&mut p_gtab as *mut u64).cast(),
             (&mut p_cx_lo as *mut u64).cast(),
             (&mut p_cx_hi as *mut u64).cast(),
@@ -538,12 +743,14 @@ impl P71CudaEngine {
             (&mut p_cy_hi as *mut u64).cast(),
             (&mut p_pref_lo as *mut u64).cast(),
             (&mut p_pref_hi as *mut u64).cast(),
+            (&mut p_inv_lo as *mut u64).cast(),
+            (&mut p_inv_hi as *mut u64).cast(),
             (&mut p_targets as *mut u64).cast(),
             (&mut p_flag as *mut u64).cast(),
             (&mut p_fout as *mut u64).cast(),
             (&mut p_nt as *mut u32).cast(),
             (&mut p_hw as *mut u32).cast(),
-            (&mut p_steps as *mut u32).cast(),
+            (&mut p_step_idx as *mut u32).cast(),
             (&mut p_ntgt as *mut u32).cast(),
             (&mut p_ba as *mut u64).cast(),
             (&mut p_bb as *mut u64).cast(),
@@ -558,30 +765,53 @@ impl P71CudaEngine {
 
         while windows_done < total_windows_per_thread {
             let remaining = (total_windows_per_thread - windows_done) as u32;
-            p_steps = remaining.min(steps_per_dispatch);
+            let batch_steps = remaining.min(steps_per_dispatch);
 
-            check_cu(
-                unsafe {
-                    (self.api.cu_launch_kernel)(
-                        self.search_kernel,
-                        num_blocks,
-                        1,
-                        1,
-                        P71_CUDA_BLOCK_SIZE,
-                        1,
-                        1,
-                        0,
-                        ptr::null_mut(),
-                        args.as_mut_ptr(),
-                        ptr::null_mut(),
-                    )
-                },
-                "cuLaunchKernel(p71_search_kernel)",
-            )?;
+            // Enqueue `batch_steps` split (SafeGCD 104r -> Hash160 118r) pairs asynchronously on GPU stream
+            for s in 0..batch_steps {
+                p_step_idx = s;
+                let _ = p_step_idx;
+                check_cu(
+                    unsafe {
+                        (self.api.cu_launch_kernel)(
+                            self.pass1_kernel,
+                            num_blocks,
+                            1,
+                            1,
+                            P71_CUDA_BLOCK_SIZE,
+                            1,
+                            1,
+                            0,
+                            ptr::null_mut(),
+                            args1.as_mut_ptr(),
+                            ptr::null_mut(),
+                        )
+                    },
+                    "cuLaunchKernel(p71_pass1_safegcd)",
+                )?;
+                check_cu(
+                    unsafe {
+                        (self.api.cu_launch_kernel)(
+                            self.pass2_kernel,
+                            num_blocks,
+                            1,
+                            1,
+                            P71_CUDA_BLOCK_SIZE,
+                            1,
+                            1,
+                            0,
+                            ptr::null_mut(),
+                            args2.as_mut_ptr(),
+                            ptr::null_mut(),
+                        )
+                    },
+                    "cuLaunchKernel(p71_pass2_hash)",
+                )?;
+            }
             check_cu(unsafe { (self.api.cu_ctx_synchronize)() }, "cuCtxSynchronize")?;
 
             total_checked = total_checked.saturating_add(
-                (num_threads as u64) * (window_size as u64) * (p_steps as u64),
+                (num_threads as u64) * (window_size as u64) * (batch_steps as u64),
             );
 
             let mut cnt = [0u32; 1];
@@ -625,7 +855,7 @@ impl P71CudaEngine {
                 }
             }
 
-            windows_done += p_steps as u128;
+            windows_done += batch_steps as u128;
             if last_progress.elapsed().as_secs() >= 5 {
                 let elapsed = started.elapsed().as_secs_f64();
                 let pct = ((windows_done as f64) / (total_windows_per_thread as f64) * 100.0).min(100.0);

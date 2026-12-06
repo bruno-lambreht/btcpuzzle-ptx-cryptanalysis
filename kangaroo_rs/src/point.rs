@@ -285,6 +285,98 @@ pub fn scalar_mul_gen_u128(scalar: u128) -> AffinePoint {
     scalar_mul_u128(&AffinePoint::GENERATOR, scalar)
 }
 
+/// Lazily precomputed 8-bit fixed-base generator table: 32 byte windows x 256 multiples.
+/// Reduces 256-bit `k * G` from 256 doublings + 128 adds to at most 32 mixed additions.
+fn generator_window_table() -> &'static Vec<[AffinePoint; 256]> {
+    static TABLE: std::sync::OnceLock<Vec<[AffinePoint; 256]>> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mut windows = vec![[AffinePoint::INFINITY; 256]; 32];
+        let mut base = AffinePoint::GENERATOR.to_jacobian();
+        for w in 0..32 {
+            let base_aff = base.to_affine();
+            let mut jac_pts = Vec::with_capacity(255);
+            let mut cur = base;
+            for _ in 1..256 {
+                jac_pts.push(cur);
+                cur = cur.add_affine(&base_aff);
+            }
+            // Advance base to 256 * base = 2^(8*(w+1)) * G.
+            base = cur;
+
+            let mut zs: Vec<FieldElement> = jac_pts.iter().map(|p| p.z).collect();
+            let mut scratch = vec![FieldElement::ZERO; zs.len()];
+            FieldElement::batch_inv_in_place(&mut zs, &mut scratch);
+            for (idx, (jp, z_inv)) in jac_pts.iter().zip(zs.iter()).enumerate() {
+                let z2 = z_inv.sqr();
+                let z3 = z2.mul(z_inv);
+                windows[w][idx + 1] = AffinePoint {
+                    x: jp.x.mul(&z2),
+                    y: jp.y.mul(&z3),
+                    infinity: false,
+                };
+            }
+        }
+        windows
+    })
+}
+
+/// Computes `scalar * G` in Jacobian coordinates using the precomputed 8-bit fixed-base table.
+pub fn scalar_mul_gen_u256_jacobian(scalar_limbs: [u64; 4]) -> JacobianPoint {
+    let table = generator_window_table();
+    let mut acc = JacobianPoint::INFINITY;
+    for limb_idx in 0..4 {
+        let limb = scalar_limbs[limb_idx];
+        if limb == 0 {
+            continue;
+        }
+        for byte_idx in 0..8 {
+            let byte = ((limb >> (byte_idx * 8)) & 0xFF) as usize;
+            if byte != 0 {
+                acc = acc.add_affine(&table[limb_idx * 8 + byte_idx][byte]);
+            }
+        }
+    }
+    acc
+}
+
+/// Computes `scalar * G` as an affine point for any 256-bit scalar (little-endian limbs).
+pub fn scalar_mul_gen_u256(scalar_limbs: [u64; 4]) -> AffinePoint {
+    scalar_mul_gen_u256_jacobian(scalar_limbs).to_affine()
+}
+
+/// Batch-computes `base + scalars[i] * G` with Montgomery batch inversion on Jacobian Z.
+pub fn batch_add_base_mul_gen(base: &AffinePoint, scalars: &[[u64; 4]]) -> Vec<AffinePoint> {
+    if scalars.is_empty() {
+        return Vec::new();
+    }
+    let jac: Vec<JacobianPoint> = scalars
+        .iter()
+        .map(|s| scalar_mul_gen_u256_jacobian(*s).add_affine(base))
+        .collect();
+    let mut zs: Vec<FieldElement> = jac
+        .iter()
+        .map(|p| if p.is_infinity() { FieldElement::ONE } else { p.z })
+        .collect();
+    let mut scratch = vec![FieldElement::ZERO; zs.len()];
+    FieldElement::batch_inv_in_place(&mut zs, &mut scratch);
+    jac.iter()
+        .zip(zs.iter())
+        .map(|(p, z_inv)| {
+            if p.is_infinity() {
+                AffinePoint::INFINITY
+            } else {
+                let z2 = z_inv.sqr();
+                let z3 = z2.mul(z_inv);
+                AffinePoint {
+                    x: p.x.mul(&z2),
+                    y: p.y.mul(&z3),
+                    infinity: false,
+                }
+            }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

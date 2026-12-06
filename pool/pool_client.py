@@ -57,6 +57,7 @@ class PoolConfig:
     engine_binary: Path
     found_key_path: Path
     local_chunk_bits: int
+    device_spec: str | None = None
 
 
 @dataclass(frozen=True)
@@ -139,6 +140,7 @@ def load_pool_config(args: argparse.Namespace) -> PoolConfig:
         engine_binary=DEFAULT_ENGINE_BINARY,
         found_key_path=found_key_path,
         local_chunk_bits=args.chunk_bits,
+        device_spec=args.device or os.getenv("POOL_CUDA_DEVICES") or None,
     )
 
 
@@ -164,7 +166,11 @@ def _persist_target_key_locally(found_key_path: Path, target_hit: dict[str, Any]
         raise
 
 
-async def execute_ptx_range_scan(engine_bin: Path, assignment: WorkAssignment) -> ScanOutcome:
+async def execute_ptx_range_scan(
+    engine_bin: Path,
+    assignment: WorkAssignment,
+    device_spec: str | None = None,
+) -> ScanOutcome:
     if not engine_bin.is_file():
         raise FileNotFoundError(
             f"Compiled RTX 4070 PTX binary missing: {engine_bin} (run `cargo build --release` in kangaroo_rs/)"
@@ -179,6 +185,8 @@ async def execute_ptx_range_scan(engine_bin: Path, assignment: WorkAssignment) -
         assignment.range_end_hex,
         addr_csv,
     ]
+    if device_spec:
+        cmd.extend(["--device", device_spec])
     LOGGER.info(
         "Launching RTX 4070 PTX scan | id=%s | range=[0x%s..0x%s] | targets=%d",
         assignment.assignment_id,
@@ -585,7 +593,7 @@ async def run_worker_loop(
     async with httpx.AsyncClient(timeout=timeout, transport=transport) as client:
         while max_ranges == 0 or completed < max_ranges:
             assignment = await adapter.fetch_work(client)
-            outcome = await execute_ptx_range_scan(cfg.engine_binary, assignment)
+            outcome = await execute_ptx_range_scan(cfg.engine_binary, assignment, cfg.device_spec)
             LOGGER.info(
                 "Completed %s | %s | %s keys in %.3fs => %.3f Gkeys/s | proofs=%d/%d | target_hit=%s",
                 assignment.assignment_id,
@@ -636,6 +644,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         type=int,
         default=1,
         help="Number of ranges to scan before exiting (0 = run continuously)",
+    )
+    parser.add_argument(
+        "--device",
+        default=None,
+        help="CUDA device selector forwarded to kangaroo_rs p71-range (e.g. 0, 0,1, or all)",
     )
     parser.add_argument(
         "--found-out",
