@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -61,6 +62,7 @@ class PoolConfig:
 @dataclass(frozen=True)
 class WorkAssignment:
     assignment_id: str
+    hex_prefix: str
     range_start: int
     range_end: int
     target_address: str
@@ -191,13 +193,30 @@ async def execute_ptx_range_scan(engine_bin: Path, assignment: WorkAssignment) -
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
-        stdout_bytes, stderr_bytes = await proc.communicate()
+        assert proc.stdout is not None and proc.stderr is not None
+
+        stderr_lines: list[str] = []
+
+        async def _pump_stderr() -> None:
+            while True:
+                line = await proc.stderr.readline()
+                if not line:
+                    break
+                text = line.decode("utf-8", errors="replace").rstrip()
+                if text:
+                    stderr_lines.append(text)
+                    LOGGER.info("%s", text)
+
+        stdout_task = asyncio.create_task(proc.stdout.read())
+        stderr_task = asyncio.create_task(_pump_stderr())
+        stdout_bytes, _ = await asyncio.gather(stdout_task, stderr_task)
+        await proc.wait()
     except OSError as exc:
         LOGGER.error("Failed launching PTX worker subprocess %s: %s", cmd[0], exc)
         raise
 
     stdout_text = stdout_bytes.decode("utf-8", errors="replace").strip()
-    stderr_text = stderr_bytes.decode("utf-8", errors="replace").strip()
+    stderr_text = "\n".join(stderr_lines)
     if proc.returncode != 0:
         LOGGER.error(
             "PTX worker exited with code %d | stderr=%s | stdout=%s",
@@ -292,8 +311,22 @@ async def _http_request_with_retry(
     raise last_exc
 
 
+def compute_btcpuzzle_hashed_proof_key(
+    proof_addresses: tuple[str, ...],
+    proof_hits: dict[str, str],
+) -> str:
+    """Computes btcpuzzle.info HashedProofKey: SHA-256(concat(64-char UPPERCASE hex keys)) lowercase."""
+    missing = [addr for addr in proof_addresses if addr not in proof_hits]
+    if missing:
+        raise RuntimeError(
+            f"Missing {len(missing)}/{len(proof_addresses)} Proof-of-Work keys for submission: {missing}"
+        )
+    concat = "".join(f"{int(proof_hits[addr], 16):064X}" for addr in proof_addresses)
+    return hashlib.sha256(concat.encode("utf-8")).hexdigest().lower()
+
+
 class BtcPuzzleInfoAdapter:
-    """Adapter for documented btcpuzzle.info worker REST API (`GET/PUT /puzzle/{bits}/range`)."""
+    """Adapter for official btcpuzzle.info worker API (`GET/PUT /puzzle/{bits}/range`)."""
 
     def __init__(self, cfg: PoolConfig) -> None:
         if not cfg.user_token or cfg.user_token == "your_pool_user_token_here":
@@ -302,7 +335,7 @@ class BtcPuzzleInfoAdapter:
             )
         self._cfg = cfg
 
-    def _headers(self) -> dict[str, str]:
+    def _base_headers(self) -> dict[str, str]:
         return {
             "UserToken": self._cfg.user_token,
             "WorkerName": self._cfg.worker_name,
@@ -312,19 +345,27 @@ class BtcPuzzleInfoAdapter:
 
     async def fetch_work(self, client: httpx.AsyncClient) -> WorkAssignment:
         url = f"{self._cfg.api_base_url}/puzzle/{self._cfg.puzzle_bits}/range"
-        response = await _http_request_with_retry(client, "GET", url, headers=self._headers())
+        response = await _http_request_with_retry(client, "GET", url, headers=self._base_headers())
         data = response.json()
 
-        start_hex = str(data.get("range_start") or data.get("startHex") or data["start"])
-        end_hex = str(data.get("range_end") or data.get("endHex") or data["end"])
-        target_addr = str(data.get("target_address") or data.get("address") or PUZZLE_71_ADDRESS)
-        proofs_raw = data.get("proof_addresses") or data.get("proofAddresses") or data.get("checkAddresses") or []
-        assignment_id = str(data.get("id") or data.get("range_id") or f"p{self._cfg.puzzle_bits}:{start_hex}")
+        hex_prefix = str(data["hex"]).strip()
+        wl_start = str(data["workloadStart"]).strip()
+        wl_end = str(data["workloadEnd"]).strip()
+        range_start = _parse_hex_int(f"{hex_prefix}{wl_start}")
+        span = _parse_hex_int(wl_end) - _parse_hex_int(wl_start)
+        if span < 0:
+            raise ValueError(f"Invalid workload bounds: start={wl_start}, end={wl_end}")
+        range_end = range_start + span
+
+        target_addr = str(data.get("targetAddress") or PUZZLE_71_ADDRESS)
+        proofs_raw = data.get("proofOfWorkAddresses") or []
+        assignment_id = f"p{self._cfg.puzzle_bits}:{hex_prefix}"
 
         return WorkAssignment(
             assignment_id=assignment_id,
-            range_start=_parse_hex_int(start_hex),
-            range_end=_parse_hex_int(end_hex),
+            hex_prefix=hex_prefix,
+            range_start=range_start,
+            range_end=range_end,
             target_address=target_addr,
             proof_addresses=tuple(str(a) for a in proofs_raw),
         )
@@ -335,23 +376,23 @@ class BtcPuzzleInfoAdapter:
         assignment: WorkAssignment,
         outcome: ScanOutcome,
     ) -> dict[str, Any]:
-        # Security invariant: ONLY proof-of-work keys are ever submitted; real target key stays local.
+        # Security invariant: ONLY HashedProofKey of PoW addresses is sent via headers; real target key stays local.
+        hashed_proof = compute_btcpuzzle_hashed_proof_key(
+            assignment.proof_addresses,
+            outcome.proof_hits,
+        )
+        headers = self._base_headers()
+        headers["HEX"] = assignment.hex_prefix
+        headers["HashedProofKey"] = hashed_proof
+        headers["GPUCount"] = "1"
+        headers["IsForceContinue"] = "false"
+
         url = f"{self._cfg.api_base_url}/puzzle/{self._cfg.puzzle_bits}/range"
-        payload = {
-            "id": assignment.assignment_id,
-            "worker": self._cfg.worker_name,
-            "range_start": assignment.range_start_hex,
-            "range_end": assignment.range_end_hex,
-            "proof_keys": outcome.proof_hits,
-            "keys_checked": outcome.keys_checked,
-            "gkeys_per_second": round(outcome.gkeys_per_second, 4),
-        }
         response = await _http_request_with_retry(
             client,
             "PUT",
             url,
-            headers=self._headers(),
-            json_body=payload,
+            headers=headers,
         )
         return response.json() if response.content else {"status": "ok"}
 
@@ -384,6 +425,7 @@ class GenericRestAdapter:
         data = response.json()
         return WorkAssignment(
             assignment_id=str(data["assignment_id"]),
+            hex_prefix=str(data.get("hex", "")),
             range_start=_parse_hex_int(str(data["range_start_hex"])),
             range_end=_parse_hex_int(str(data["range_end_hex"])),
             target_address=str(data["target_address"]),
@@ -496,6 +538,7 @@ class LocalLedgerAdapter:
             if not self._overlaps_scanned(start, end):
                 return WorkAssignment(
                     assignment_id=f"local-{len(self._scanned):06d}-{start:x}",
+                    hex_prefix="",
                     range_start=start,
                     range_end=end,
                     target_address=PUZZLE_71_ADDRESS,

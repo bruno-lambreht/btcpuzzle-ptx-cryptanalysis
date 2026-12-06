@@ -550,6 +550,7 @@ impl P71CudaEngine {
         ];
 
         let started = Instant::now();
+        let mut last_progress = Instant::now();
         let mut windows_done: u128 = 0;
         let mut total_checked: u64 = 0;
         let mut found_all: Vec<(usize, u128)> = Vec::new();
@@ -625,6 +626,21 @@ impl P71CudaEngine {
             }
 
             windows_done += p_steps as u128;
+            if last_progress.elapsed().as_secs() >= 5 {
+                let elapsed = started.elapsed().as_secs_f64();
+                let pct = ((windows_done as f64) / (total_windows_per_thread as f64) * 100.0).min(100.0);
+                let gkeys = (total_checked as f64) / elapsed.max(1e-9) / 1e9;
+                let rem_keys = total_keys_span.saturating_sub(total_checked as u128) as f64;
+                let eta_min = (rem_keys / (gkeys * 1e9).max(1.0)) / 60.0;
+                eprintln!(
+                    "[p71-range] {pct:5.2}% | {:.2}B/{:.2}B keys | {gkeys:.3} Gkeys/s | hits={}/{} | ETA {eta_min:.1}m",
+                    (total_checked as f64) / 1e9,
+                    (total_keys_span as f64) / 1e9,
+                    found_all.len(),
+                    targets.len()
+                );
+                last_progress = Instant::now();
+            }
         }
 
         Ok((found_all, total_checked, started.elapsed().as_secs_f64()))

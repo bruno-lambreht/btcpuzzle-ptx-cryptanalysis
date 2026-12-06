@@ -26,6 +26,7 @@ from pool.pool_client import (
     DEFAULT_ENGINE_BINARY,
     DEFAULT_LEDGER_PATH,
     PoolConfig,
+    compute_btcpuzzle_hashed_proof_key,
     run_worker_loop,
 )
 
@@ -68,18 +69,31 @@ async def _verify_provider(provider: str, expected_proofs: dict[str, str], tmpdi
                 return httpx.Response(
                     200,
                     json={
-                        "id": "mock-btcpuzzle-p24",
-                        "range_start": TEST_RANGE_START_HEX,
-                        "range_end": TEST_RANGE_END_HEX,
-                        "target_address": TEST_TARGET_ADDR,
-                        "proof_addresses": list(expected_proofs.keys()),
+                        "hex": "8",
+                        "puzzleCode": 24,
+                        "workloadStart": "00000",
+                        "workloadEnd": "7fffff",
+                        "targetAddress": TEST_TARGET_ADDR,
+                        "proofOfWorkAddresses": list(expected_proofs.keys()),
                     },
                 )
             if request.method == "PUT" and request.url.path.endswith("/puzzle/24/range"):
-                body = json.loads(request.content.decode("utf-8"))
-                submissions.append(body)
-                ok = body.get("proof_keys") == expected_proofs
-                return httpx.Response(200 if ok else 400, json={"accepted": ok})
+                expected_hash = compute_btcpuzzle_hashed_proof_key(
+                    tuple(expected_proofs.keys()),
+                    expected_proofs,
+                )
+                got_hash = request.headers.get("HashedProofKey", "")
+                got_hex = request.headers.get("HEX", "")
+                ok = got_hash == expected_hash and got_hex == "8"
+                submissions.append(
+                    {
+                        "hex": got_hex,
+                        "hashed_proof_key": got_hash,
+                        "proof_keys": expected_proofs if ok else {},
+                        "gkeys_per_second": 0.0,
+                    }
+                )
+                return httpx.Response(200 if ok else 400, json={"isSuccess": ok})
         return httpx.Response(404, json={"error": f"Unhandled {request.method} {request.url}"})
 
     found_out = tmpdir / f"found_{provider}.txt"
