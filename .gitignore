@@ -1,0 +1,11 @@
+.env
+.venv/
+__pycache__/
+*.pyc
+target/
+kangaroo_rs/target/
+tools/pari/*.exe
+tools/lattice/*.exe
+data/scanned_ranges_p71.json
+reports/p71_found_key.txt
+*.log

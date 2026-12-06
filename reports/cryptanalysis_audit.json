@@ -1,0 +1,449 @@
+{
+  "dataset_summary": {
+    "total_puzzles": 160,
+    "verified_private_keys": 82,
+    "verified_public_keys": 88
+  },
+  "uniformity_bits_ge_8": {
+    "min_bits": 8,
+    "sample_size": 75,
+    "mean": 0.517853172526061,
+    "expected_mean": 0.5,
+    "variance": 0.0708357874963456,
+    "expected_variance": 0.08333333333333333,
+    "skewness": -0.08390290480991944,
+    "excess_kurtosis": -1.0092403374100214,
+    "expected_excess_kurtosis": -1.2,
+    "ks_statistic": 0.08064997866572624,
+    "ks_pvalue": 0.6833800093100766,
+    "cvm_statistic": 0.11688840167818229,
+    "cvm_pvalue": 0.5092743620506381,
+    "chi2_deciles_counts": [
+      5,
+      6,
+      7,
+      9,
+      10,
+      4,
+      14,
+      7,
+      6,
+      7
+    ],
+    "chi2_deciles_stat": 9.933333333333334,
+    "chi2_deciles_pvalue": 0.3559092045046911,
+    "chi2_quartiles_counts": [
+      14,
+      23,
+      21,
+      17
+    ],
+    "chi2_quartiles_stat": 2.6000000000000005,
+    "chi2_quartiles_pvalue": 0.45748954687818344,
+    "verdict_uniform": true
+  },
+  "uniformity_bits_ge_2": {
+    "min_bits": 2,
+    "sample_size": 81,
+    "mean": 0.507657258511785,
+    "expected_mean": 0.5,
+    "variance": 0.07134116497102189,
+    "expected_variance": 0.08333333333333333,
+    "skewness": -0.07438497027671107,
+    "excess_kurtosis": -0.9865471161310531,
+    "expected_excess_kurtosis": -1.2,
+    "ks_statistic": 0.0723050957163448,
+    "ks_pvalue": 0.763357514544152,
+    "cvm_statistic": 0.09821931706401657,
+    "cvm_pvalue": 0.5948200303280702,
+    "chi2_deciles_counts": [
+      6,
+      7,
+      7,
+      10,
+      10,
+      6,
+      14,
+      8,
+      6,
+      7
+    ],
+    "chi2_deciles_stat": 7.271604938271605,
+    "chi2_deciles_pvalue": 0.6088643076399254,
+    "chi2_quartiles_counts": [
+      16,
+      24,
+      23,
+      18
+    ],
+    "chi2_quartiles_stat": 2.2098765432098766,
+    "chi2_quartiles_pvalue": 0.5300056211110056,
+    "verdict_uniform": true
+  },
+  "five_step_cohort_comparison": {
+    "contiguous_count": 63,
+    "contiguous_mean": 0.5279590716287346,
+    "five_step_count": 12,
+    "five_step_mean": 0.4647972022370259,
+    "ks_2samp_stat": 0.23412698412698407,
+    "ks_2samp_pvalue": 0.5618498841073436,
+    "mannwhitney_u": 431.0,
+    "mannwhitney_pvalue": 0.44801933834467556,
+    "distinguishable": false
+  },
+  "sequence_dependence": {
+    "series_length": 63,
+    "bartlett_95_bound": 0.24693678903269511,
+    "max_abs_autocorr": 0.20532164060026617,
+    "autocorrelations": {
+      "1": 0.08541297662373469,
+      "2": -0.10523584462982188,
+      "3": 0.20532164060026617,
+      "4": 0.0995392554929628,
+      "5": -0.05953440130337238,
+      "6": -0.0412489073688239,
+      "7": -0.009199315128318274,
+      "8": 0.005061106002521128,
+      "9": -0.09773117631966947,
+      "10": -0.11294003813879579
+    },
+    "ljung_box_q": 6.88062594206138,
+    "ljung_box_pvalue": 0.736664498045025,
+    "runs_observed": 33,
+    "runs_expected": 32.42857142857143,
+    "runs_z": 0.14549721951896744,
+    "runs_pvalue": 0.8843183108940098,
+    "spectral_fisher_g": 0.14799855660593014,
+    "spectral_fisher_p_upper": 0.2538467510405999
+  },
+  "bit_level_structure": {
+    "total_free_bits": 3633,
+    "total_ones": 1788,
+    "ones_fraction": 0.4921552436003303,
+    "monobit_pvalue": 0.3528466858420925,
+    "transitions_observed": 1771,
+    "transitions_total": 3552,
+    "transitions_fraction": 0.49859234234234234,
+    "transitions_pvalue": 0.8799704709468681,
+    "hamming_chi2_stat": 62.29964800709028,
+    "hamming_chi2_df": 74,
+    "hamming_chi2_pvalue": 0.8320051313214869,
+    "extreme_hamming_keys_z_ge_2_5": [],
+    "msb_offset_min_pvalue": 0.0021181727464006325,
+    "msb_offset_min_detail": {
+      "offset_below_msb": 9,
+      "ones": 23,
+      "total": 73
+    },
+    "msb_offset_bonferroni_significant": false,
+    "lsb_offset_min_pvalue": 0.07116340869529121,
+    "lsb_offset_min_detail": {
+      "bit_from_lsb": 2,
+      "ones": 48,
+      "total": 79
+    },
+    "lsb_offset_bonferroni_significant": false,
+    "bonferroni_threshold": 0.0020833333333333333,
+    "cross_puzzle_lsb_match_rate": 0.49232736572890023,
+    "cross_puzzle_lsb_pvalue": 0.4699269952741515,
+    "cross_puzzle_shift1_match_rate": 0.5106564364876386,
+    "cross_puzzle_shift1_pvalue": 0.3117030419342208
+  },
+  "lattice_lll": {
+    "normalized_relation_59_70": {
+      "dimension": 12,
+      "shortest_vector_norm": 41.701318923986086,
+      "gaussian_heuristic": 36.33886054319218,
+      "ratio_to_gaussian_heuristic": 1.1475681488256935,
+      "anomalous_short_relation": false
+    },
+    "aligned_relation_five_step_75_130": {
+      "dimension": 12,
+      "shortest_vector_norm": 2151.3372585440898,
+      "null_monte_carlo_mean": 1957.2466757503103,
+      "null_monte_carlo_min": 1689.3744404364593,
+      "ratio_to_null_mean": 1.0991651104577174,
+      "empirical_pvalue": 0.9523809523809523,
+      "anomalous_short_relation": false
+    }
+  },
+  "algebraic_and_primes": {
+    "sample_count": 75,
+    "small_prime_divisibility": {
+      "2": {
+        "observed": 41,
+        "expected": 37.5,
+        "pvalue": 0.4887
+      },
+      "3": {
+        "observed": 25,
+        "expected": 25.0,
+        "pvalue": 1.0
+      },
+      "5": {
+        "observed": 18,
+        "expected": 15.0,
+        "pvalue": 0.3867
+      },
+      "7": {
+        "observed": 13,
+        "expected": 10.71,
+        "pvalue": 0.412
+      },
+      "11": {
+        "observed": 5,
+        "expected": 6.82,
+        "pvalue": 0.6856
+      },
+      "13": {
+        "observed": 9,
+        "expected": 5.77,
+        "pvalue": 0.1868
+      },
+      "17": {
+        "observed": 5,
+        "expected": 4.41,
+        "pvalue": 0.6286
+      }
+    },
+    "adjacent_gcds_gt_100": [
+      {
+        "pair": [
+          51,
+          52
+        ],
+        "gcd": 212
+      }
+    ],
+    "naive_sha256_index_matches": 0
+  },
+  "five_step_exposure_and_cost": {
+    "exposed_pubkeys_above_70": [
+      75,
+      80,
+      85,
+      90,
+      95,
+      100,
+      105,
+      110,
+      115,
+      120,
+      125,
+      130,
+      135,
+      140,
+      145,
+      150,
+      155,
+      160
+    ],
+    "matches_exact_five_step_rule": true,
+    "five_step_kangaroo_multiplier": 5.656854249492381,
+    "rtx4070_assumptions": {
+      "kangaroo_gops": 2.2,
+      "p2pkh_gkeys": 0.6,
+      "kangaroo_constant_c": 1.36
+    },
+    "cost_table": [
+      {
+        "bits": 30,
+        "solved": true,
+        "pubkey_exposed": true,
+        "range_width_log2": 29,
+        "bruteforce_ops_log2": 28,
+        "kangaroo_ops_log2": 14.94,
+        "rtx4070_bruteforce_years": 1.4177010503544841e-08,
+        "rtx4070_kangaroo_seconds": 1.432356636729649e-05,
+        "rtx4070_kangaroo_years": 4.538864288569628e-13
+      },
+      {
+        "bits": 40,
+        "solved": true,
+        "pubkey_exposed": true,
+        "range_width_log2": 39,
+        "bruteforce_ops_log2": 38,
+        "kangaroo_ops_log2": 19.94,
+        "rtx4070_bruteforce_years": 1.4517258755629918e-05,
+        "rtx4070_kangaroo_seconds": 0.00045835412375348766,
+        "rtx4070_kangaroo_years": 1.452436572342281e-11
+      },
+      {
+        "bits": 50,
+        "solved": true,
+        "pubkey_exposed": true,
+        "range_width_log2": 49,
+        "bruteforce_ops_log2": 48,
+        "kangaroo_ops_log2": 24.94,
+        "rtx4070_bruteforce_years": 0.014865672965765036,
+        "rtx4070_kangaroo_seconds": 0.014667331960111605,
+        "rtx4070_kangaroo_years": 4.647797031495299e-10
+      },
+      {
+        "bits": 65,
+        "solved": true,
+        "pubkey_exposed": true,
+        "range_width_log2": 64,
+        "bruteforce_ops_log2": 63,
+        "kangaroo_ops_log2": 32.44,
+        "rtx4070_bruteforce_years": 487.1183717421887,
+        "rtx4070_kangaroo_seconds": 2.6550706920727274,
+        "rtx4070_kangaroo_years": 8.41341132428552e-08
+      },
+      {
+        "bits": 70,
+        "solved": true,
+        "pubkey_exposed": true,
+        "range_width_log2": 69,
+        "bruteforce_ops_log2": 68,
+        "kangaroo_ops_log2": 34.94,
+        "rtx4070_bruteforce_years": 15587.787895750038,
+        "rtx4070_kangaroo_seconds": 15.019347927154284,
+        "rtx4070_kangaroo_years": 4.7593441602511864e-07
+      },
+      {
+        "bits": 71,
+        "solved": false,
+        "pubkey_exposed": false,
+        "range_width_log2": 70,
+        "bruteforce_ops_log2": 69,
+        "kangaroo_ops_log2": 35.44,
+        "rtx4070_bruteforce_years": 31175.575791500076,
+        "rtx4070_kangaroo_seconds": null,
+        "rtx4070_kangaroo_years": null
+      },
+      {
+        "bits": 75,
+        "solved": true,
+        "pubkey_exposed": true,
+        "range_width_log2": 74,
+        "bruteforce_ops_log2": 73,
+        "kangaroo_ops_log2": 37.44,
+        "rtx4070_bruteforce_years": 498809.2126640012,
+        "rtx4070_kangaroo_seconds": 84.96226214632728,
+        "rtx4070_kangaroo_years": 2.6922916237713665e-06
+      },
+      {
+        "bits": 80,
+        "solved": true,
+        "pubkey_exposed": true,
+        "range_width_log2": 79,
+        "bruteforce_ops_log2": 78,
+        "kangaroo_ops_log2": 39.94,
+        "rtx4070_bruteforce_years": 15961894.805248039,
+        "rtx4070_kangaroo_seconds": 480.6191336689371,
+        "rtx4070_kangaroo_years": 1.5229901312803796e-05
+      },
+      {
+        "bits": 90,
+        "solved": true,
+        "pubkey_exposed": true,
+        "range_width_log2": 89,
+        "bruteforce_ops_log2": 88,
+        "kangaroo_ops_log2": 44.94,
+        "rtx4070_bruteforce_years": 16344980280.573992,
+        "rtx4070_kangaroo_seconds": 15379.812277405987,
+        "rtx4070_kangaroo_years": 0.0004873568420097215
+      },
+      {
+        "bits": 100,
+        "solved": true,
+        "pubkey_exposed": true,
+        "range_width_log2": 99,
+        "bruteforce_ops_log2": 98,
+        "kangaroo_ops_log2": 49.94,
+        "rtx4070_bruteforce_years": 16737259807307.768,
+        "rtx4070_kangaroo_seconds": 492153.9928769916,
+        "rtx4070_kangaroo_years": 0.015595418944311087
+      },
+      {
+        "bits": 110,
+        "solved": true,
+        "pubkey_exposed": true,
+        "range_width_log2": 109,
+        "bruteforce_ops_log2": 108,
+        "kangaroo_ops_log2": 54.94,
+        "rtx4070_bruteforce_years": 1.7138954042683154e+16,
+        "rtx4070_kangaroo_seconds": 15748927.77206373,
+        "rtx4070_kangaroo_years": 0.4990534062179548
+      },
+      {
+        "bits": 120,
+        "solved": true,
+        "pubkey_exposed": true,
+        "range_width_log2": 119,
+        "bruteforce_ops_log2": 118,
+        "kangaroo_ops_log2": 59.94,
+        "rtx4070_bruteforce_years": 1.755028893970755e+19,
+        "rtx4070_kangaroo_seconds": 503965688.70603937,
+        "rtx4070_kangaroo_years": 15.969708998974554
+      },
+      {
+        "bits": 130,
+        "solved": true,
+        "pubkey_exposed": true,
+        "range_width_log2": 129,
+        "bruteforce_ops_log2": 128,
+        "kangaroo_ops_log2": 64.94,
+        "rtx4070_bruteforce_years": 1.797149587426053e+22,
+        "rtx4070_kangaroo_seconds": 16126902038.59326,
+        "rtx4070_kangaroo_years": 511.0306879671857
+      },
+      {
+        "bits": 135,
+        "solved": true,
+        "pubkey_exposed": true,
+        "range_width_log2": 134,
+        "bruteforce_ops_log2": 133,
+        "kangaroo_ops_log2": 67.44,
+        "rtx4070_bruteforce_years": 5.75087867976337e+23,
+        "rtx4070_kangaroo_seconds": 91227534328.1636,
+        "rtx4070_kangaroo_years": 2890.826118848189
+      },
+      {
+        "bits": 140,
+        "solved": false,
+        "pubkey_exposed": true,
+        "range_width_log2": 139,
+        "bruteforce_ops_log2": 138,
+        "kangaroo_ops_log2": 69.94,
+        "rtx4070_bruteforce_years": 1.8402811775242784e+25,
+        "rtx4070_kangaroo_seconds": 516060865234.9843,
+        "rtx4070_kangaroo_years": 16352.982014949943
+      },
+      {
+        "bits": 145,
+        "solved": false,
+        "pubkey_exposed": true,
+        "range_width_log2": 144,
+        "bruteforce_ops_log2": 143,
+        "kangaroo_ops_log2": 72.44,
+        "rtx4070_bruteforce_years": 5.888899768077691e+26,
+        "rtx4070_kangaroo_seconds": 2919281098501.2354,
+        "rtx4070_kangaroo_years": 92506.43580314204
+      },
+      {
+        "bits": 150,
+        "solved": false,
+        "pubkey_exposed": true,
+        "range_width_log2": 149,
+        "bruteforce_ops_log2": 148,
+        "kangaroo_ops_log2": 74.94,
+        "rtx4070_bruteforce_years": 1.884447925784861e+28,
+        "rtx4070_kangaroo_seconds": 16513947687519.498,
+        "rtx4070_kangaroo_years": 523295.42447839817
+      },
+      {
+        "bits": 160,
+        "solved": false,
+        "pubkey_exposed": true,
+        "range_width_log2": 159,
+        "bruteforce_ops_log2": 158,
+        "kangaroo_ops_log2": 79.94,
+        "rtx4070_bruteforce_years": 1.9296746760036977e+31,
+        "rtx4070_kangaroo_seconds": 528446326000623.94,
+        "rtx4070_kangaroo_years": 16745453.583308741
+      }
+    ]
+  }
+}

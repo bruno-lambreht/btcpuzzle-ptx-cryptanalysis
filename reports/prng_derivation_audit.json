@@ -1,0 +1,65 @@
+{
+  "verified_key_count": 82,
+  "lcg_hankel_test": {
+    "window_bits": [
+      33,
+      70
+    ],
+    "hankel_count": 35,
+    "global_gcd_hankel_raw": 1,
+    "lsb31_hankel_zero_hits": 0,
+    "common_moduli_hankel_zero_hits": {
+      "2^31-1_park_miller": 0,
+      "2^31_glibc": 0,
+      "2^32": 0,
+      "2^48_java": 0
+    },
+    "lcg_detected": false
+  },
+  "gf2_linear_complexity": {
+    "bit_planes_len": 53,
+    "expected_random_plane_bm": 26.5,
+    "observed_plane_bm_mean": 26.69,
+    "observed_plane_bm_min": 24,
+    "stream_512_bm": 257,
+    "expected_random_512_bm": 256.0,
+    "matrix_32x32_gf2_rank": 31,
+    "gf2_linear_anomaly": false
+  },
+  "self_chained_and_seeds": {
+    "chained_recurrence_hits": [],
+    "canonical_seed_hits": [],
+    "derivation_match_found": false
+  },
+  "float_quantization": {
+    "keys_ge_60_checked": 23,
+    "ieee754_double_trailing_zero_matches": 0,
+    "mean_trailing_zeros_expected_1": 1.304,
+    "fixed_rand_denominator_hits": {
+      "msvc_rand_32767": 0,
+      "posix_rand_2^31-1": 0,
+      "u32_2^32-1": 0
+    },
+    "keys_ge_70_cf_checked": 13,
+    "cf_q_lt_2_31_hits_ge_70": 0,
+    "float_quantization_detected": false
+  },
+  "cross_key_bitstream_reuse": {
+    "window_bits": 24,
+    "total_windows_scanned": 2023,
+    "expected_random_collisions": 0.122,
+    "observed_cross_key_collisions": 0,
+    "sample_collisions": [],
+    "stream_reuse_detected": false
+  },
+  "nibble_entropy_and_mi": {
+    "total_free_nibbles": 878,
+    "shannon_entropy_bits": 3.9878,
+    "max_entropy_bits": 4.0,
+    "nibble_chi2_stat": 14.683,
+    "nibble_chi2_pvalue": 0.4745,
+    "consecutive_lsb_nibble_mi_bits": 2.0076,
+    "mi_null_mean_bits": 1.9225,
+    "mi_permutation_pvalue": 0.1437
+  }
+}

@@ -1,0 +1,18 @@
+[project]
+name = "btc-puzzle-research"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+description = "Cryptanalysis and Pollard's Kangaroo research for the Bitcoin Puzzle Challenge"
+requires-python = ">=3.11"
+dependencies = [
+    "galois>=0.4.12",
+    "gmpy2>=2.3.2",
+    "httpx>=0.27.0",
+    "numpy>=1.26.0",
+    "python-dotenv>=1.0.1",
+    "scipy>=1.13.0",
+    "sympy>=1.14.0",
+]
+
+[tool.uv]
+package = false

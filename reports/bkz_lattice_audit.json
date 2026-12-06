@@ -1,0 +1,1063 @@
+{
+  "metadata": {
+    "engine_type": "custom_cpp17_bkz_engine",
+    "engine_path": "D:\\Estudos\\Projetos\\Ciencia de Dados\\BTCPuzzle\\tools\\lattice\\bkz_engine.exe",
+    "fpylll_available": false,
+    "dataset_path": "D:\\Estudos\\Projetos\\Ciencia de Dados\\BTCPuzzle\\data\\puzzles_verified.json",
+    "verified_key_count": 82,
+    "lll_delta": 0.99,
+    "bkz_beta": 20,
+    "hnp_prime_modulus": 18446744073709551557,
+    "max_concurrent_engines": 6,
+    "total_wall_seconds": 29.598
+  },
+  "engine_validation_benchmarks": [
+    {
+      "name": "bench_knapsack_d40_128b",
+      "dimension": 40,
+      "entry_bits": 128,
+      "lll": {
+        "mode": "lll",
+        "beta": 2,
+        "dim": 40,
+        "cols": 41,
+        "precision_backend": "float640",
+        "elapsed_ms": 401.45,
+        "lll_swaps": 7347,
+        "bkz_tours": 0,
+        "bkz_insertions": 0,
+        "enum_nodes": 0,
+        "b0_norm": 19.0262975904404,
+        "b0_log2_norm": 4.2499,
+        "shortest_norm": 17.6351920885484,
+        "shortest_log2_norm": 4.1404,
+        "log_det": 90.2987,
+        "det_root_d": 9.55885478775507,
+        "gaussian_heuristic": 14.6284625648162,
+        "gh_ratio": 1.300635,
+        "root_hermite_factor": 1.017358,
+        "verified_unimodular": true
+      },
+      "bkz20": {
+        "mode": "bkz",
+        "beta": 20,
+        "dim": 40,
+        "cols": 41,
+        "precision_backend": "float640_to_float128",
+        "elapsed_ms": 642.71,
+        "lll_swaps": 9222,
+        "bkz_tours": 9,
+        "bkz_insertions": 164,
+        "enum_nodes": 365551,
+        "b0_norm": 15.2315462117278,
+        "b0_log2_norm": 3.929,
+        "shortest_norm": 15.2315462117278,
+        "shortest_log2_norm": 3.929,
+        "log_det": 90.2987,
+        "det_root_d": 9.55885478775507,
+        "gaussian_heuristic": 14.6284625648162,
+        "gh_ratio": 1.041227,
+        "root_hermite_factor": 1.011716,
+        "verified_unimodular": true
+      },
+      "bkz20_vs_lll_norm_reduction_pct": 19.94
+    },
+    {
+      "name": "bench_knapsack_d60_128b",
+      "dimension": 60,
+      "entry_bits": 128,
+      "lll": {
+        "mode": "lll",
+        "beta": 2,
+        "dim": 60,
+        "cols": 61,
+        "precision_backend": "float640",
+        "elapsed_ms": 1086.65,
+        "lll_swaps": 11167,
+        "bkz_tours": 0,
+        "bkz_insertions": 0,
+        "enum_nodes": 0,
+        "b0_norm": 12.2065556157337,
+        "b0_log2_norm": 3.6096,
+        "shortest_norm": 11.7473401244707,
+        "shortest_log2_norm": 3.5543,
+        "log_det": 90.5025,
+        "det_root_d": 4.51938400830887,
+        "gaussian_heuristic": 8.47066866895969,
+        "gh_ratio": 1.441038,
+        "root_hermite_factor": 1.016698,
+        "verified_unimodular": true
+      },
+      "bkz20": {
+        "mode": "bkz",
+        "beta": 20,
+        "dim": 60,
+        "cols": 61,
+        "precision_backend": "float640_to_float128",
+        "elapsed_ms": 2521.93,
+        "lll_swaps": 16077,
+        "bkz_tours": 14,
+        "bkz_insertions": 410,
+        "enum_nodes": 932236,
+        "b0_norm": 9.38083151964686,
+        "b0_log2_norm": 3.2297,
+        "shortest_norm": 9.38083151964686,
+        "shortest_log2_norm": 3.2297,
+        "log_det": 90.5025,
+        "det_root_d": 4.51938400830887,
+        "gaussian_heuristic": 8.47066866895969,
+        "gh_ratio": 1.107449,
+        "root_hermite_factor": 1.012246,
+        "verified_unimodular": true
+      },
+      "bkz20_vs_lll_norm_reduction_pct": 23.15
+    },
+    {
+      "name": "bench_knapsack_d82_130b",
+      "dimension": 82,
+      "entry_bits": 130,
+      "lll": {
+        "mode": "lll",
+        "beta": 2,
+        "dim": 82,
+        "cols": 83,
+        "precision_backend": "float640",
+        "elapsed_ms": 1427.92,
+        "lll_swaps": 11037,
+        "bkz_tours": 0,
+        "bkz_insertions": 0,
+        "enum_nodes": 0,
+        "b0_norm": 14.7986485869487,
+        "b0_log2_norm": 3.8874,
+        "shortest_norm": 11.8743420870379,
+        "shortest_log2_norm": 3.5698,
+        "log_det": 91.9934,
+        "det_root_d": 3.07059166567095,
+        "gaussian_heuristic": 6.7280903964079,
+        "gh_ratio": 2.199532,
+        "root_hermite_factor": 1.019364,
+        "verified_unimodular": true
+      },
+      "bkz20": {
+        "mode": "bkz",
+        "beta": 20,
+        "dim": 82,
+        "cols": 83,
+        "precision_backend": "float640_to_float128",
+        "elapsed_ms": 8884.94,
+        "lll_swaps": 23319,
+        "bkz_tours": 20,
+        "bkz_insertions": 1005,
+        "enum_nodes": 2283102,
+        "b0_norm": 8.88819441731559,
+        "b0_log2_norm": 3.1519,
+        "shortest_norm": 8.88819441731559,
+        "shortest_log2_norm": 3.1519,
+        "log_det": 91.9934,
+        "det_root_d": 3.07059166567095,
+        "gaussian_heuristic": 6.7280903964079,
+        "gh_ratio": 1.321058,
+        "root_hermite_factor": 1.013046,
+        "verified_unimodular": true
+      },
+      "bkz20_vs_lll_norm_reduction_pct": 39.94
+    }
+  ],
+  "experiments": {
+    "relation_d40": {
+      "name": "relation_d40",
+      "description": "Balanced bit-aligned linear relation lattice on contiguous keys #31..#70 (K_i = k_i * 2^(70 - b_i)).",
+      "dimension": 40,
+      "bit_range": [
+        31,
+        70
+      ],
+      "align_bits": 70,
+      "entropy_balanced_weights": false,
+      "lll": {
+        "mode": "lll",
+        "beta": 2,
+        "dim": 40,
+        "cols": 41,
+        "precision_backend": "float640",
+        "elapsed_ms": 85.35,
+        "lll_swaps": 1262,
+        "bkz_tours": 0,
+        "bkz_insertions": 0,
+        "enum_nodes": 0,
+        "b0_norm": 6.78232998312527,
+        "b0_log2_norm": 2.7618,
+        "shortest_norm": 6.08276253029822,
+        "shortest_log2_norm": 2.6047,
+        "log_det": 50.1091,
+        "det_root_d": 3.49987798449487,
+        "gaussian_heuristic": 5.35606358862068,
+        "gh_ratio": 1.26629,
+        "root_hermite_factor": 1.016677,
+        "verified_unimodular": true
+      },
+      "bkz20": {
+        "mode": "bkz",
+        "beta": 20,
+        "dim": 40,
+        "cols": 41,
+        "precision_backend": "float640_to_float128",
+        "elapsed_ms": 229.58,
+        "lll_swaps": 2155,
+        "bkz_tours": 7,
+        "bkz_insertions": 107,
+        "enum_nodes": 244103,
+        "b0_norm": 5.74456264653803,
+        "b0_log2_norm": 2.5222,
+        "shortest_norm": 5.74456264653803,
+        "shortest_log2_norm": 2.5222,
+        "log_det": 50.1091,
+        "det_root_d": 3.49987798449487,
+        "gaussian_heuristic": 5.35606358862068,
+        "gh_ratio": 1.072534,
+        "root_hermite_factor": 1.012465,
+        "verified_unimodular": true
+      },
+      "bkz20_vs_lll_norm_reduction_pct": 15.3,
+      "shortest_vector_bkz20": {
+        "norm": 5.744562646538029,
+        "support_size": 20,
+        "residual": 1,
+        "exact_zero_relation": false,
+        "terms_preview": [
+          {
+            "bits": 31,
+            "weighted_coord": -2,
+            "coeff": -2
+          },
+          {
+            "bits": 36,
+            "weighted_coord": -1,
+            "coeff": -1
+          },
+          {
+            "bits": 39,
+            "weighted_coord": 1,
+            "coeff": 1
+          },
+          {
+            "bits": 40,
+            "weighted_coord": -1,
+            "coeff": -1
+          },
+          {
+            "bits": 45,
+            "weighted_coord": 1,
+            "coeff": 1
+          },
+          {
+            "bits": 46,
+            "weighted_coord": 1,
+            "coeff": 1
+          },
+          {
+            "bits": 49,
+            "weighted_coord": 2,
+            "coeff": 2
+          },
+          {
+            "bits": 50,
+            "weighted_coord": -1,
+            "coeff": -1
+          },
+          {
+            "bits": 51,
+            "weighted_coord": -1,
+            "coeff": -1
+          },
+          {
+            "bits": 52,
+            "weighted_coord": -1,
+            "coeff": -1
+          },
+          {
+            "bits": 53,
+            "weighted_coord": 1,
+            "coeff": 1
+          },
+          {
+            "bits": 56,
+            "weighted_coord": -1,
+            "coeff": -1
+          }
+        ]
+      },
+      "calibration_b0_norm": {
+        "observed": 5.74456264653803,
+        "null_trials": 15,
+        "null_mean": 5.546301300428507,
+        "null_std": 0.33574312810496154,
+        "null_min": 4.79583152331272,
+        "null_max": 5.91607978309962,
+        "ratio_to_null_mean": 1.0357465877474428,
+        "z_score": 0.590514978604543,
+        "empirical_pvalue": 0.75,
+        "anomalous": false
+      },
+      "null_bkz20_delta0_mean": 1.01155,
+      "null_bkz20_elapsed_ms_mean": 228.74
+    },
+    "relation_d60_raw": {
+      "name": "relation_d60_raw",
+      "description": "Unweighted bit-aligned linear relation lattice on contiguous keys #11..#70 (K_i = k_i * 2^(70 - b_i)).",
+      "dimension": 60,
+      "bit_range": [
+        11,
+        70
+      ],
+      "align_bits": 70,
+      "entropy_balanced_weights": false,
+      "lll": {
+        "mode": "lll",
+        "beta": 2,
+        "dim": 60,
+        "cols": 61,
+        "precision_backend": "float640",
+        "elapsed_ms": 112.38,
+        "lll_swaps": 501,
+        "bkz_tours": 0,
+        "bkz_insertions": 0,
+        "enum_nodes": 0,
+        "b0_norm": 3.46410161513775,
+        "b0_log2_norm": 1.7925,
+        "shortest_norm": 3.46410161513775,
+        "shortest_log2_norm": 1.7925,
+        "log_det": 50.3132,
+        "det_root_d": 2.3130175945064,
+        "gaussian_heuristic": 4.33528233770721,
+        "gh_ratio": 0.799049,
+        "root_hermite_factor": 1.006754,
+        "verified_unimodular": true
+      },
+      "bkz20": {
+        "mode": "bkz",
+        "beta": 20,
+        "dim": 60,
+        "cols": 61,
+        "precision_backend": "float640_to_float128",
+        "elapsed_ms": 128.04,
+        "lll_swaps": 559,
+        "bkz_tours": 2,
+        "bkz_insertions": 12,
+        "enum_nodes": 25130,
+        "b0_norm": 3.46410161513775,
+        "b0_log2_norm": 1.7925,
+        "shortest_norm": 3.46410161513775,
+        "shortest_log2_norm": 1.7925,
+        "log_det": 50.3132,
+        "det_root_d": 2.3130175945064,
+        "gaussian_heuristic": 4.33528233770721,
+        "gh_ratio": 0.799049,
+        "root_hermite_factor": 1.006754,
+        "verified_unimodular": true
+      },
+      "bkz20_vs_lll_norm_reduction_pct": 0.0,
+      "shortest_vector_bkz20": {
+        "norm": 3.4641016151377544,
+        "support_size": 9,
+        "residual": 0,
+        "exact_zero_relation": true,
+        "terms_preview": [
+          {
+            "bits": 12,
+            "weighted_coord": 1,
+            "coeff": 1
+          },
+          {
+            "bits": 13,
+            "weighted_coord": -1,
+            "coeff": -1
+          },
+          {
+            "bits": 18,
+            "weighted_coord": -1,
+            "coeff": -1
+          },
+          {
+            "bits": 19,
+            "weighted_coord": 1,
+            "coeff": 1
+          },
+          {
+            "bits": 20,
+            "weighted_coord": 2,
+            "coeff": 2
+          },
+          {
+            "bits": 21,
+            "weighted_coord": -1,
+            "coeff": -1
+          },
+          {
+            "bits": 24,
+            "weighted_coord": -1,
+            "coeff": -1
+          },
+          {
+            "bits": 32,
+            "weighted_coord": 1,
+            "coeff": 1
+          },
+          {
+            "bits": 35,
+            "weighted_coord": -1,
+            "coeff": -1
+          }
+        ]
+      },
+      "calibration_b0_norm": {
+        "observed": 3.46410161513775,
+        "null_trials": 12,
+        "null_mean": 3.2001268015154563,
+        "null_std": 0.43799765988055983,
+        "null_min": 2.0,
+        "null_max": 3.74165738677394,
+        "ratio_to_null_mean": 1.0824888605968006,
+        "z_score": 0.6026854428726367,
+        "empirical_pvalue": 0.9230769230769231,
+        "anomalous": false
+      },
+      "null_bkz20_delta0_mean": 1.00526,
+      "null_bkz20_elapsed_ms_mean": 136.81,
+      "nontrivial_high_bit_calibration": {
+        "min_bit_threshold": 16,
+        "observed_row_index": 0,
+        "vector_summary": {
+          "norm": 3.4641016151377544,
+          "support_size": 9,
+          "residual": 0,
+          "exact_zero_relation": true,
+          "terms_preview": [
+            {
+              "bits": 12,
+              "weighted_coord": 1,
+              "coeff": 1
+            },
+            {
+              "bits": 13,
+              "weighted_coord": -1,
+              "coeff": -1
+            },
+            {
+              "bits": 18,
+              "weighted_coord": -1,
+              "coeff": -1
+            },
+            {
+              "bits": 19,
+              "weighted_coord": 1,
+              "coeff": 1
+            },
+            {
+              "bits": 20,
+              "weighted_coord": 2,
+              "coeff": 2
+            },
+            {
+              "bits": 21,
+              "weighted_coord": -1,
+              "coeff": -1
+            },
+            {
+              "bits": 24,
+              "weighted_coord": -1,
+              "coeff": -1
+            },
+            {
+              "bits": 32,
+              "weighted_coord": 1,
+              "coeff": 1
+            },
+            {
+              "bits": 35,
+              "weighted_coord": -1,
+              "coeff": -1
+            }
+          ]
+        },
+        "calibration": {
+          "observed": 3.4641016151377544,
+          "null_trials": 12,
+          "null_mean": 3.176997153879109,
+          "null_std": 0.4134411039652965,
+          "null_min": 2.0,
+          "null_max": 3.4641016151377544,
+          "ratio_to_null_mean": 1.0903697571488509,
+          "z_score": 0.694426505988491,
+          "empirical_pvalue": 1.0,
+          "anomalous": false
+        }
+      }
+    },
+    "relation_d60_balanced": {
+      "name": "relation_d60_balanced",
+      "description": "Entropy-balanced bit-aligned linear relation lattice on contiguous keys #11..#70 (anchor=36b) eliminating low-bit prefix collapse.",
+      "dimension": 60,
+      "bit_range": [
+        11,
+        70
+      ],
+      "align_bits": 70,
+      "entropy_balanced_weights": true,
+      "lll": {
+        "mode": "lll",
+        "beta": 2,
+        "dim": 60,
+        "cols": 61,
+        "precision_backend": "float640",
+        "elapsed_ms": 260.24,
+        "lll_swaps": 2508,
+        "bkz_tours": 0,
+        "bkz_insertions": 0,
+        "enum_nodes": 0,
+        "b0_norm": 6.16441400296898,
+        "b0_log2_norm": 2.624,
+        "shortest_norm": 6.08276253029822,
+        "shortest_log2_norm": 2.6047,
+        "log_det": 77.8065,
+        "det_root_d": 3.65748080250627,
+        "gaussian_heuristic": 6.85520592721318,
+        "gh_ratio": 0.899231,
+        "root_hermite_factor": 1.008738,
+        "verified_unimodular": true
+      },
+      "bkz20": {
+        "mode": "bkz",
+        "beta": 20,
+        "dim": 60,
+        "cols": 61,
+        "precision_backend": "float640_to_float128",
+        "elapsed_ms": 1105.27,
+        "lll_swaps": 5843,
+        "bkz_tours": 19,
+        "bkz_insertions": 385,
+        "enum_nodes": 791137,
+        "b0_norm": 5.74456264653803,
+        "b0_log2_norm": 2.5222,
+        "shortest_norm": 5.74456264653803,
+        "shortest_log2_norm": 2.5222,
+        "log_det": 77.8065,
+        "det_root_d": 3.65748080250627,
+        "gaussian_heuristic": 6.85520592721318,
+        "gh_ratio": 0.837985,
+        "root_hermite_factor": 1.007553,
+        "verified_unimodular": true
+      },
+      "bkz20_vs_lll_norm_reduction_pct": 6.81,
+      "shortest_vector_bkz20": {
+        "norm": 5.744562646538029,
+        "support_size": 21,
+        "residual": 0,
+        "exact_zero_relation": true,
+        "terms_preview": [
+          {
+            "bits": 26,
+            "weighted_coord": 2,
+            "coeff": 1
+          },
+          {
+            "bits": 29,
+            "weighted_coord": -2,
+            "coeff": -1
+          },
+          {
+            "bits": 32,
+            "weighted_coord": -1,
+            "coeff": -1
+          },
+          {
+            "bits": 33,
+            "weighted_coord": 1,
+            "coeff": 1
+          },
+          {
+            "bits": 34,
+            "weighted_coord": -1,
+            "coeff": -1
+          },
+          {
+            "bits": 35,
+            "weighted_coord": 1,
+            "coeff": 1
+          },
+          {
+            "bits": 37,
+            "weighted_coord": 1,
+            "coeff": 1
+          },
+          {
+            "bits": 38,
+            "weighted_coord": 1,
+            "coeff": 1
+          },
+          {
+            "bits": 41,
+            "weighted_coord": 1,
+            "coeff": 1
+          },
+          {
+            "bits": 42,
+            "weighted_coord": 1,
+            "coeff": 1
+          },
+          {
+            "bits": 45,
+            "weighted_coord": -1,
+            "coeff": -1
+          },
+          {
+            "bits": 47,
+            "weighted_coord": -2,
+            "coeff": -2
+          }
+        ]
+      },
+      "calibration_b0_norm": {
+        "observed": 5.74456264653803,
+        "null_trials": 12,
+        "null_mean": 5.601544204390232,
+        "null_std": 0.20723950025960156,
+        "null_min": 5.09901951359278,
+        "null_max": 5.8309518948453,
+        "ratio_to_null_mean": 1.0255319670664576,
+        "z_score": 0.6901118848899167,
+        "empirical_pvalue": 0.8461538461538461,
+        "anomalous": false
+      },
+      "null_bkz20_delta0_mean": 1.00712,
+      "null_bkz20_elapsed_ms_mean": 730.57
+    },
+    "relation_d82_raw": {
+      "name": "relation_d82_raw",
+      "description": "Unweighted bit-aligned linear relation lattice on ALL 82 verified keys (#1..#70 & #75..#130), aligned to 130 bits.",
+      "dimension": 82,
+      "bit_range": [
+        1,
+        130
+      ],
+      "align_bits": 130,
+      "entropy_balanced_weights": false,
+      "lll": {
+        "mode": "lll",
+        "beta": 2,
+        "dim": 82,
+        "cols": 83,
+        "precision_backend": "float640",
+        "elapsed_ms": 603.43,
+        "lll_swaps": 527,
+        "bkz_tours": 0,
+        "bkz_insertions": 0,
+        "enum_nodes": 0,
+        "b0_norm": 1.4142135623731,
+        "b0_log2_norm": 0.5,
+        "shortest_norm": 1.4142135623731,
+        "shortest_log2_norm": 0.5,
+        "log_det": 92.0417,
+        "det_root_d": 3.07240073289931,
+        "gaussian_heuristic": 6.73205431254226,
+        "gh_ratio": 0.210072,
+        "root_hermite_factor": 0.990583,
+        "verified_unimodular": true
+      },
+      "bkz20": {
+        "mode": "bkz",
+        "beta": 20,
+        "dim": 82,
+        "cols": 83,
+        "precision_backend": "float640_to_float128",
+        "elapsed_ms": 613.0,
+        "lll_swaps": 548,
+        "bkz_tours": 2,
+        "bkz_insertions": 8,
+        "enum_nodes": 8196,
+        "b0_norm": 1.4142135623731,
+        "b0_log2_norm": 0.5,
+        "shortest_norm": 1.4142135623731,
+        "shortest_log2_norm": 0.5,
+        "log_det": 92.0417,
+        "det_root_d": 3.07240073289931,
+        "gaussian_heuristic": 6.73205431254226,
+        "gh_ratio": 0.210072,
+        "root_hermite_factor": 0.990583,
+        "verified_unimodular": true
+      },
+      "bkz20_vs_lll_norm_reduction_pct": 0.0,
+      "shortest_vector_bkz20": {
+        "norm": 1.4142135623730951,
+        "support_size": 2,
+        "residual": 0,
+        "exact_zero_relation": true,
+        "terms_preview": [
+          {
+            "bits": 1,
+            "weighted_coord": -1,
+            "coeff": -1
+          },
+          {
+            "bits": 4,
+            "weighted_coord": 1,
+            "coeff": 1
+          }
+        ]
+      },
+      "calibration_b0_norm": {
+        "observed": 1.4142135623731,
+        "null_trials": 12,
+        "null_mean": 1.4142135623731,
+        "null_std": 0.0,
+        "null_min": 1.4142135623731,
+        "null_max": 1.4142135623731,
+        "ratio_to_null_mean": 1.0,
+        "z_score": 0.0,
+        "empirical_pvalue": 1.0,
+        "anomalous": false
+      },
+      "null_bkz20_delta0_mean": 0.990584,
+      "null_bkz20_elapsed_ms_mean": 416.81,
+      "nontrivial_high_bit_calibration": {
+        "min_bit_threshold": 16,
+        "observed_row_index": 5,
+        "vector_summary": {
+          "norm": 2.449489742783178,
+          "support_size": 6,
+          "residual": 0,
+          "exact_zero_relation": true,
+          "terms_preview": [
+            {
+              "bits": 2,
+              "weighted_coord": -1,
+              "coeff": -1
+            },
+            {
+              "bits": 3,
+              "weighted_coord": 1,
+              "coeff": 1
+            },
+            {
+              "bits": 11,
+              "weighted_coord": 1,
+              "coeff": 1
+            },
+            {
+              "bits": 12,
+              "weighted_coord": -1,
+              "coeff": -1
+            },
+            {
+              "bits": 15,
+              "weighted_coord": -1,
+              "coeff": -1
+            },
+            {
+              "bits": 16,
+              "weighted_coord": 1,
+              "coeff": 1
+            }
+          ]
+        },
+        "calibration": {
+          "observed": 2.449489742783178,
+          "null_trials": 12,
+          "null_mean": 2.614873449934921,
+          "null_std": 0.29375965591949393,
+          "null_min": 2.0,
+          "null_max": 3.0,
+          "ratio_to_null_mean": 0.9367526917389217,
+          "z_score": -0.5629898586110386,
+          "empirical_pvalue": 0.5384615384615384,
+          "anomalous": false
+        }
+      }
+    },
+    "relation_d82_balanced": {
+      "name": "relation_d82_balanced",
+      "description": "Entropy-balanced bit-aligned linear relation lattice on ALL 82 verified keys (#1..#70 & #75..#130, aligned to 130 bits, anchor=48b) preventing low-bit prefix collapse.",
+      "dimension": 82,
+      "bit_range": [
+        1,
+        130
+      ],
+      "align_bits": 130,
+      "entropy_balanced_weights": true,
+      "lll": {
+        "mode": "lll",
+        "beta": 2,
+        "dim": 82,
+        "cols": 83,
+        "precision_backend": "float640",
+        "elapsed_ms": 887.02,
+        "lll_swaps": 5555,
+        "bkz_tours": 0,
+        "bkz_insertions": 0,
+        "enum_nodes": 0,
+        "b0_norm": 9.16515138991168,
+        "b0_log2_norm": 3.1962,
+        "shortest_norm": 8.36660026534076,
+        "shortest_log2_norm": 3.0646,
+        "log_det": 188.9065,
+        "det_root_d": 10.0115376473565,
+        "gaussian_heuristic": 21.936661605488,
+        "gh_ratio": 0.417801,
+        "root_hermite_factor": 0.998923,
+        "verified_unimodular": true
+      },
+      "bkz20": {
+        "mode": "bkz",
+        "beta": 20,
+        "dim": 82,
+        "cols": 83,
+        "precision_backend": "float640_to_float128",
+        "elapsed_ms": 1104.15,
+        "lll_swaps": 6505,
+        "bkz_tours": 6,
+        "bkz_insertions": 105,
+        "enum_nodes": 185990,
+        "b0_norm": 7.87400787401181,
+        "b0_log2_norm": 2.9771,
+        "shortest_norm": 7.87400787401181,
+        "shortest_log2_norm": 2.9771,
+        "log_det": 188.9065,
+        "det_root_d": 10.0115376473565,
+        "gaussian_heuristic": 21.936661605488,
+        "gh_ratio": 0.358943,
+        "root_hermite_factor": 0.997075,
+        "verified_unimodular": true
+      },
+      "bkz20_vs_lll_norm_reduction_pct": 14.09,
+      "shortest_vector_bkz20": {
+        "norm": 7.874007874011811,
+        "support_size": 23,
+        "residual": 0,
+        "exact_zero_relation": true,
+        "terms_preview": [
+          {
+            "bits": 34,
+            "weighted_coord": 3,
+            "coeff": 1
+          },
+          {
+            "bits": 35,
+            "weighted_coord": -3,
+            "coeff": -1
+          },
+          {
+            "bits": 38,
+            "weighted_coord": 2,
+            "coeff": 1
+          },
+          {
+            "bits": 42,
+            "weighted_coord": 2,
+            "coeff": 1
+          },
+          {
+            "bits": 45,
+            "weighted_coord": -1,
+            "coeff": -1
+          },
+          {
+            "bits": 46,
+            "weighted_coord": 1,
+            "coeff": 1
+          },
+          {
+            "bits": 47,
+            "weighted_coord": 1,
+            "coeff": 1
+          },
+          {
+            "bits": 51,
+            "weighted_coord": 1,
+            "coeff": 1
+          },
+          {
+            "bits": 52,
+            "weighted_coord": -1,
+            "coeff": -1
+          },
+          {
+            "bits": 53,
+            "weighted_coord": -1,
+            "coeff": -1
+          },
+          {
+            "bits": 54,
+            "weighted_coord": -1,
+            "coeff": -1
+          },
+          {
+            "bits": 55,
+            "weighted_coord": -1,
+            "coeff": -1
+          }
+        ]
+      },
+      "calibration_b0_norm": {
+        "observed": 7.87400787401181,
+        "null_trials": 12,
+        "null_mean": 7.821854086637596,
+        "null_std": 0.4071166650090508,
+        "null_min": 6.92820323027551,
+        "null_max": 8.36660026534076,
+        "ratio_to_null_mean": 1.0066677013910692,
+        "z_score": 0.1281052628318591,
+        "empirical_pvalue": 0.5384615384615384,
+        "anomalous": false
+      },
+      "null_bkz20_delta0_mean": 0.99698,
+      "null_bkz20_elapsed_ms_mean": 1200.09
+    },
+    "hnp_sda_d40": {
+      "name": "hnp_sda_d40",
+      "description": "Full-rank 40x40 prime-modulus q-ary HNP / Simultaneous Diophantine Approximation lattice on fractional parts u_n = (k_n - 2^(n-1))/2^(n-1) (#31..#69, Q=2^64-59) testing hidden common multiplier.",
+      "dimension": 40,
+      "bit_range": [
+        31,
+        70
+      ],
+      "modulus_q": 18446744073709551557,
+      "modulus_q_label": "2^64 - 59 (prime)",
+      "lll": {
+        "mode": "lll",
+        "beta": 2,
+        "dim": 40,
+        "cols": 40,
+        "precision_backend": "float640",
+        "elapsed_ms": 642.22,
+        "lll_swaps": 4947,
+        "bkz_tours": 0,
+        "bkz_insertions": 0,
+        "enum_nodes": 0,
+        "b0_norm": 1.18252600794743e+19,
+        "b0_log2_norm": 63.3585,
+        "shortest_norm": 1.1290633380481e+19,
+        "shortest_log2_norm": 63.2918,
+        "log_det": 1730.0954,
+        "det_root_d": 6.08515618331569e+18,
+        "gaussian_heuristic": 9.31246277982207e+18,
+        "gh_ratio": 1.269832,
+        "root_hermite_factor": 1.016748,
+        "verified_unimodular": true
+      },
+      "bkz20": {
+        "mode": "bkz",
+        "beta": 20,
+        "dim": 40,
+        "cols": 40,
+        "precision_backend": "float640_to_float128",
+        "elapsed_ms": 866.64,
+        "lll_swaps": 6149,
+        "bkz_tours": 7,
+        "bkz_insertions": 115,
+        "enum_nodes": 298129,
+        "b0_norm": 9.74861376902001e+18,
+        "b0_log2_norm": 63.0799,
+        "shortest_norm": 9.74861376902001e+18,
+        "shortest_log2_norm": 63.0799,
+        "log_det": 1730.0954,
+        "det_root_d": 6.08515618331569e+18,
+        "gaussian_heuristic": 9.31246277982207e+18,
+        "gh_ratio": 1.046835,
+        "root_hermite_factor": 1.011851,
+        "verified_unimodular": true
+      },
+      "bkz20_vs_lll_norm_reduction_pct": 17.56,
+      "shortest_vector_implied_multiplier": 126088558074423662,
+      "calibration_b0_norm": {
+        "observed": 9.74861376902001e+18,
+        "null_trials": 15,
+        "null_mean": 1.0036448043787026e+19,
+        "null_std": 3.9241666510373997e+17,
+        "null_min": 9.01304739000725e+18,
+        "null_max": 1.06372352159629e+19,
+        "ratio_to_null_mean": 0.9713211014981343,
+        "z_score": -0.7334914654833111,
+        "empirical_pvalue": 0.1875,
+        "anomalous": false
+      },
+      "null_bkz20_delta0_mean": 1.01257,
+      "null_bkz20_elapsed_ms_mean": 974.65
+    },
+    "hnp_affine_diff_d40": {
+      "name": "hnp_affine_diff_d40",
+      "description": "Full-rank 40x40 prime-modulus q-ary affine-invariant HNP lattice on consecutive differences Delta_n = (u_{n+1} - u_n) mod 1 across all 40 keys #31..#70 (Q=2^64-59) testing hidden linear/affine MSB bias.",
+      "dimension": 40,
+      "bit_range": [
+        31,
+        70
+      ],
+      "modulus_q": 18446744073709551557,
+      "modulus_q_label": "2^64 - 59 (prime)",
+      "lll": {
+        "mode": "lll",
+        "beta": 2,
+        "dim": 40,
+        "cols": 40,
+        "precision_backend": "float640",
+        "elapsed_ms": 569.04,
+        "lll_swaps": 4723,
+        "bkz_tours": 0,
+        "bkz_insertions": 0,
+        "enum_nodes": 0,
+        "b0_norm": 1.26176848063162e+19,
+        "b0_log2_norm": 63.4521,
+        "shortest_norm": 1.24191785188232e+19,
+        "shortest_log2_norm": 63.4292,
+        "log_det": 1730.0954,
+        "det_root_d": 6.08515618331569e+18,
+        "gaussian_heuristic": 9.31246277982207e+18,
+        "gh_ratio": 1.354925,
+        "root_hermite_factor": 1.018398,
+        "verified_unimodular": true
+      },
+      "bkz20": {
+        "mode": "bkz",
+        "beta": 20,
+        "dim": 40,
+        "cols": 40,
+        "precision_backend": "float640_to_float128",
+        "elapsed_ms": 1114.4,
+        "lll_swaps": 7973,
+        "bkz_tours": 17,
+        "bkz_insertions": 308,
+        "enum_nodes": 725745,
+        "b0_norm": 1.03626627643436e+19,
+        "b0_log2_norm": 63.168,
+        "shortest_norm": 1.03626627643436e+19,
+        "shortest_log2_norm": 63.168,
+        "log_det": 1730.0954,
+        "det_root_d": 6.08515618331569e+18,
+        "gaussian_heuristic": 9.31246277982207e+18,
+        "gh_ratio": 1.112774,
+        "root_hermite_factor": 1.013398,
+        "verified_unimodular": true
+      },
+      "bkz20_vs_lll_norm_reduction_pct": 17.87,
+      "shortest_vector_implied_multiplier": -894563701728836735,
+      "calibration_b0_norm": {
+        "observed": 1.03626627643436e+19,
+        "null_trials": 15,
+        "null_mean": 9.935790178706428e+18,
+        "null_std": 6.451112457140115e+17,
+        "null_min": 7.84777146691609e+18,
+        "null_max": 1.05400761757373e+19,
+        "ratio_to_null_mean": 1.0429631240152404,
+        "z_score": 0.6617038355372445,
+        "empirical_pvalue": 0.875,
+        "anomalous": false
+      },
+      "null_bkz20_delta0_mean": 1.012278,
+      "null_bkz20_elapsed_ms_mean": 952.65
+    }
+  },
+  "overall_conclusion": {
+    "anomalous_experiments": [],
+    "consistent_with_uniform_null": true,
+    "summary": "All seven high-dimensional C++17 LLL/BKZ-20 lattice cryptanalysis experiments (d=40, d=60 raw & entropy-balanced, d=82 raw & entropy-balanced bit-aligned relations, plus d=40 prime-modulus q-ary HNP hidden-multiplier and affine-difference lattices) are statistically indistinguishable from uniform independent random keys drawn in the exact puzzle bit ranges [2^(b-1), 2^b - 1] (empirical p-values spanning [0.1875, 0.9231]). No hidden linear relation, common multiplier, or affine MSB bias was detected."
+  }
+}
