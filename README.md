@@ -2,7 +2,7 @@
 
 Rust 2024 · CUDA PTX `sm_89` · C++17 · Python 3.11+ · MIT OR Apache-2.0
 
-Inline Ada Lovelace (`sm_89`) CUDA PTX engines for secp256k1 Pollard's Kangaroo, `btcpuzzle.info` `tw-v3` Shared Kangaroo (Puzzle #140), and Bitcoin Puzzle #71 P2PKH scanning, compiled and JIT-loaded directly from Rust via `nvcuda.dll` with no `nvcc` or MSVC toolchain. Includes async `btcpuzzle.info` pool workers (solo range + shared `#140` DP submission), multi-GPU range splitting, a native C++17 BKZ-20 lattice reducer, and ten reproducible cryptanalysis reports on the Bitcoin Puzzle Challenge (#1–#160).
+Inline Ada Lovelace (`sm_89`) CUDA PTX engines for secp256k1 Pollard's Kangaroo, `btcpuzzle.info` `tw-v3` Shared Kangaroo (Puzzle #140), and Bitcoin Puzzle #71 P2PKH scanning, compiled and JIT-loaded directly from Rust via `nvcuda.dll` with no `nvcc` or MSVC toolchain. Includes async `btcpuzzle.info` pool workers (solo range + shared `#140` DP submission), multi-GPU range splitting, a native C++17 BKZ-20 lattice reducer, a 14–32 bit `secp256k1`-isomorphic hypothesis lab, and eleven reproducible cryptanalysis reports on the Bitcoin Puzzle Challenge (#1–#160).
 
 ## Components
 
@@ -22,7 +22,7 @@ flowchart LR
     Shared <--> Ckpt["BPKC3 checkpoint + journal"]
     Rust -->|"inline sm_89 PTX"| Driver["nvcuda.dll"]
 
-    PARI["PARI/GP 2.19"] --> Reports["reports/ (10 audits)"]
+    PARI["PARI/GP 2.19"] --> Reports["reports/ (11 audits)"]
     BKZ["C++17 bkz_engine"] --> Reports
     Py["gmpy2 · sympy · galois"] --> Reports
 ```
@@ -81,6 +81,7 @@ All 160 challenge records were verified independently (`secp256k1`, SHA-256, RIP
 | Semaev $S_3/S_4$ + Gröbner (#140–#160) | Pure IC solves 14–20b curves (`22–827ms`); 99k #140–#160 roots $p = 0.59$; F4/F5 $2^{605}$ | [semaev_groebner_140_160.md](reports/semaev_groebner_140_160.md) |
 | Coppersmith-BKZ + BSGS (#140–#160) | Planted $p_{256}$ root recovered; $\alpha_{\max} = 0.113$ (Newton $1/6$ vs $0.50$); 688M BSGS = 0 | [coppersmith_bkz_140_160.md](reports/coppersmith_bkz_140_160.md) |
 | Xedni lifts, isogenies, Cheon (#140–#160) | Real $\tilde{E}/\mathbb{Q}$ lifts hit 3056–4980b $\Delta$; $\ell \le 13$ isogenies preserve $n$; 2.83M checks = 0 | [xedni_group_attack_140_160.md](reports/xedni_group_attack_140_160.md) |
+| 14–32b Hypothesis Lab (Exp A / B / C) | 100% planted controls; $S_3$ sumset collapse ($\alpha = 0.505$); BKZ zero-leak `0/25` ($4.70\times\text{GH}$); Shared-Tame $\Theta(\sqrt{M})$ (`432/432`, $R^2 = 0.9996$) | [hypothesis_lab_report.md](reports/hypothesis_lab_report.md) |
 | Consolidated summary | Extrapolations through #160 and 6/6 stack health check | [research_summary.md](reports/research_summary.md) |
 
 Portuguese originals of the initial statistical, PRNG, and consolidated reports are preserved in [reports-pt-br/](reports-pt-br/).
@@ -152,6 +153,7 @@ uv run python -m analysis.glv_symmetry_analysis
 uv run python -m analysis.semaev_groebner_140_160
 uv run python -m analysis.coppersmith_bkz_140_160
 uv run python -m analysis.xedni_group_attack_140_160
+uv run python -m analysis.hypothesis_lab
 uv run python -m analysis.summarize_benchmark
 ```
 
@@ -166,7 +168,7 @@ btcpuzzle-ptx-cryptanalysis/
 ├── pool/                # Async pool clients (#71 solo + #140 tw-v3 shared + local_ledger) & E2E harness
 ├── tools/lattice/       # C++17 BigInt + 640-bit FloatMP LLL/DeepLLL/BKZ-20 reducer
 ├── analysis/            # Dataset verifier, PARI/GP scripts, and algebraic cryptanalysis modules
-├── reports/             # 10 verified English audit and benchmark reports (.md + .json)
+├── reports/             # 11 verified English audit and benchmark reports (.md + .json)
 ├── reports-pt-br/       # Portuguese (PT-BR) originals of the initial reports
 ├── .agents/skills/      # Local Antigravity skill (ecdlp-cryptanalysis)
 ├── .env.example         # Environment variable template
