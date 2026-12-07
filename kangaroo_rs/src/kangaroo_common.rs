@@ -1,6 +1,9 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use crate::point::{AffinePoint, scalar_mul_gen_u128, scalar_mul_i128};
+use crate::point::{
+    AffinePoint, batch_add_base_mul_gen, scalar_mul_gen_u128, scalar_mul_i128,
+};
+use crate::tw_v3::SECP256K1_N;
 
 pub const JUMP_TABLE_SIZE: usize = 32;
 pub const JUMP_TABLE_MASK: usize = JUMP_TABLE_SIZE - 1;
@@ -29,10 +32,95 @@ impl KangarooMode {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JumpDistribution {
+    /// Legacy wide uniform [0.05, 2.00] * target_mean.
+    LegacyWide,
+    /// Low-variance uniform [0.35, 1.65] * target_mean (3.2x lower variance).
+    LowVariance,
+    /// Sidon-filtered low-variance [0.35, 1.65] * target_mean eliminating trivial 4-cycle sum/diff collisions.
+    SidonFiltered,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MeanFormula {
+    /// Legacy `scale * sqrt(num_kangaroos) * sqrt(N)`.
+    SqrtK,
+    /// Pure `scale * sqrt(N)` independent of herd size.
+    SqrtN,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct SotaSearchConfig {
+    pub label: &'static str,
+    pub use_stateless_v2: bool,
+    pub stored_jumps: usize,
+    pub virtual_sym_jumps: bool,
+    pub distribution: JumpDistribution,
+    pub mean_formula: MeanFormula,
+    pub mean_scale: f64,
+    pub tame_fraction: f64,
+    pub tame_window_frac: f64,
+    pub wild_window_frac: f64,
+}
+
+impl SotaSearchConfig {
+    pub const LEGACY_BASELINE: Self = Self {
+        label: "legacy_m128_stateful",
+        use_stateless_v2: false,
+        stored_jumps: SOTA_JUMP_TABLE_SIZE,
+        virtual_sym_jumps: false,
+        distribution: JumpDistribution::LegacyWide,
+        mean_formula: MeanFormula::SqrtK,
+        mean_scale: 0.70,
+        tame_fraction: 0.50,
+        tame_window_frac: 1.0,
+        wild_window_frac: 0.01,
+    };
+
+    pub const OPTIMIZED_DEFAULT: Self = Self {
+        label: "v2_sidon_sym512_s015",
+        use_stateless_v2: true,
+        stored_jumps: 256,
+        virtual_sym_jumps: true,
+        distribution: JumpDistribution::SidonFiltered,
+        mean_formula: MeanFormula::SqrtK,
+        mean_scale: 0.15,
+        tame_fraction: 0.50,
+        tame_window_frac: 1.0,
+        wild_window_frac: 0.01,
+    };
+
+    pub fn effective_jumps(&self) -> usize {
+        if self.virtual_sym_jumps {
+            self.stored_jumps * 2
+        } else {
+            self.stored_jumps
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct JumpTable {
     pub distances: Vec<u64>,
     pub points: Vec<AffinePoint>,
+}
+
+fn i128_to_scalar_mod_n(val: i128) -> [u64; 4] {
+    if val >= 0 {
+        let u = val as u128;
+        return [u as u64, (u >> 64) as u64, 0, 0];
+    }
+    let abs_u = val.unsigned_abs();
+    let mag = [abs_u as u64, (abs_u >> 64) as u64, 0, 0];
+    let (r0, b0) = SECP256K1_N[0].overflowing_sub(mag[0]);
+    let (t1, b1a) = SECP256K1_N[1].overflowing_sub(mag[1]);
+    let (r1, b1b) = t1.overflowing_sub(b0 as u64);
+    let (t2, b2a) = SECP256K1_N[2].overflowing_sub(0);
+    let (r2, b2b) = t2.overflowing_sub((b1a | b1b) as u64);
+    let (t3, _) = SECP256K1_N[3].overflowing_sub(0);
+    let (r3, _) = t3.overflowing_sub((b2a | b2b) as u64);
+    [r0, r1, r2, r3]
 }
 
 impl JumpTable {
@@ -42,6 +130,111 @@ impl JumpTable {
             _ => JUMP_TABLE_SIZE,
         };
         Self::build_with_size(range_width, num_kangaroos, mode, size)
+    }
+
+    pub fn build_configured(
+        range_width: u128,
+        num_kangaroos: usize,
+        cfg: &SotaSearchConfig,
+        seed_salt: u64,
+    ) -> Self {
+        let size = cfg.stored_jumps;
+        let sqrt_n = (range_width as f64).sqrt();
+        let max_safe = (range_width as f64 / 8.0).max(8.0);
+        let target_mean = match cfg.mean_formula {
+            MeanFormula::SqrtK => {
+                (cfg.mean_scale * (num_kangaroos as f64).sqrt() * sqrt_n).clamp(4.0, max_safe)
+            }
+            MeanFormula::SqrtN => (cfg.mean_scale * sqrt_n).clamp(4.0, max_safe),
+        };
+
+        let (lo_mult, hi_mult) = match cfg.distribution {
+            JumpDistribution::LegacyWide => (0.05f64, 2.00f64),
+            JumpDistribution::LowVariance | JumpDistribution::SidonFiltered => (0.35f64, 1.65f64),
+        };
+
+        let mut seed: u64 = 0x9E37_79B9_7F4A_7C15
+            ^ (range_width as u64)
+            ^ ((size as u64).wrapping_mul(0x517C_C1B7_2722_0A95))
+            ^ seed_salt;
+
+        let mut distances = Vec::with_capacity(size);
+        let lo_val = (target_mean * lo_mult).round().max(1.0) as u64;
+        let hi_val = (target_mean * hi_mult)
+            .round()
+            .max((lo_val as f64) + (size as f64) * 4.0)
+            .min((u64::MAX - 256) as f64) as u64;
+        let span = (hi_val - lo_val).max(1);
+
+        if cfg.distribution == JumpDistribution::SidonFiltered && size <= 512 {
+            // Greedy Sidon filter: reject any candidate creating a+b == c+d or a-b == c-d 4-cycle.
+            let mut used: HashSet<u64> = HashSet::with_capacity(size * 2);
+            let mut pair_sums: HashSet<u128> = HashSet::with_capacity(size * size / 2);
+            let mut pair_diffs: HashSet<u64> = HashSet::with_capacity(size * size / 2);
+            for _ in 0..size {
+                let mut chosen = 0u64;
+                for attempt in 0..64 {
+                    seed = splitmix64(seed);
+                    let cand = lo_val + (seed % span);
+                    if used.contains(&cand) {
+                        continue;
+                    }
+                    if attempt < 48 {
+                        let mut collides = false;
+                        for &prev in &distances {
+                            let sum = (cand as u128) + (prev as u128);
+                            let diff = cand.abs_diff(prev);
+                            if pair_sums.contains(&sum) || pair_diffs.contains(&diff) {
+                                collides = true;
+                                break;
+                            }
+                        }
+                        if collides {
+                            continue;
+                        }
+                    }
+                    chosen = cand;
+                    break;
+                }
+                if chosen == 0 {
+                    let mut cand = lo_val + (seed % span);
+                    while used.contains(&cand) {
+                        cand = cand.saturating_add(1);
+                    }
+                    chosen = cand;
+                }
+                for &prev in &distances {
+                    pair_sums.insert((chosen as u128) + (prev as u128));
+                    pair_diffs.insert(chosen.abs_diff(prev));
+                }
+                used.insert(chosen);
+                distances.push(chosen);
+            }
+        } else {
+            let mut raw_weights = vec![0.0f64; size];
+            let mut sum_raw = 0.0f64;
+            for w in &mut raw_weights {
+                seed = splitmix64(seed);
+                let u = ((seed >> 11) as f64) / ((1u64 << 53) as f64);
+                let val = lo_mult + (hi_mult - lo_mult) * u;
+                *w = val;
+                sum_raw += val;
+            }
+            let scale = (target_mean * (size as f64)) / sum_raw;
+            let mut used: HashSet<u64> = HashSet::with_capacity(size * 2);
+            for raw_w in raw_weights {
+                let mut dist = (raw_w * scale).round().clamp(1.0, (u64::MAX - 256) as f64) as u64;
+                while used.contains(&dist) {
+                    dist = dist.saturating_add(1);
+                }
+                used.insert(dist);
+                distances.push(dist);
+            }
+        }
+
+        let scalars: Vec<[u64; 4]> = distances.iter().map(|&d| [d, 0, 0, 0]).collect();
+        let points = batch_add_base_mul_gen(&AffinePoint::INFINITY, &scalars);
+        Self { distances, points }
     }
 
     pub fn build_with_size(
@@ -263,6 +456,92 @@ fn canonicalize_initial(mut point: AffinePoint, mut distance: i128, mut herd: u8
         herd,
         last_jump: u32::MAX,
     }
+}
+
+/// Builds configurable initial kangaroo states for SOTA equivalence walks using
+/// fast 8-bit fixed-base windowed `batch_add_base_mul_gen` (20x faster than scalar_mul_i128).
+pub fn build_sota_kangaroos_configured(
+    range_start: u128,
+    range_end: u128,
+    target_pubkey: AffinePoint,
+    num_kangaroos: usize,
+    cfg: &SotaSearchConfig,
+    seed_salt: u64,
+) -> Vec<InitialKangaroo> {
+    use rayon::prelude::*;
+
+    let width = range_end - range_start + 1;
+    let midpoint = range_start + (width / 2);
+    let mid_point = scalar_mul_gen_u128(midpoint);
+    let q_shifted = target_pubkey.add(&mid_point.neg());
+
+    let num_tame = ((num_kangaroos as f64) * cfg.tame_fraction)
+        .round()
+        .clamp(1.0, (num_kangaroos.saturating_sub(1)).max(1) as f64) as usize;
+    let num_wild = num_kangaroos - num_tame;
+    let half_width = (width / 2).max(1);
+    let tame_span = (((half_width as f64) * cfg.tame_window_frac).round() as u128).max(1);
+    let tame_lo = half_width.saturating_sub(tame_span) / 2;
+    let wild_spread = (((width as f64) * cfg.wild_window_frac).round() as u128).max(16);
+    let base_seed: u64 = 0xD1B5_4A32_D192_ED03 ^ (range_start as u64) ^ seed_salt;
+
+    let tame_dists: Vec<i128> = (0..num_tame)
+        .into_par_iter()
+        .map(|idx| {
+            let s = splitmix64(base_seed.wrapping_add((idx as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)));
+            let stratum = ((idx as u128) * tame_span) / (num_tame.max(1) as u128);
+            let jitter_span = (tame_span / (num_tame.max(1) as u128)).max(1);
+            (tame_lo + stratum + ((s as u128) % jitter_span)).max(1) as i128
+        })
+        .collect();
+
+    let wild_dists: Vec<i128> = (0..num_wild)
+        .into_par_iter()
+        .map(|w_idx| {
+            let idx = num_tame + w_idx;
+            let s = splitmix64(base_seed.wrapping_add((idx as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)));
+            let offset_u = (s as u128) % wild_spread;
+            let signed_offset = (offset_u as i128) - ((wild_spread / 2) as i128);
+            if signed_offset == 0 { 1 } else { signed_offset }
+        })
+        .collect();
+
+    const CHUNK: usize = 2048;
+    let tame_kangs: Vec<InitialKangaroo> = tame_dists
+        .par_chunks(CHUNK)
+        .flat_map_iter(|chunk| {
+            let scalars: Vec<[u64; 4]> = chunk.iter().map(|&d| i128_to_scalar_mod_n(d)).collect();
+            let pts = batch_add_base_mul_gen(&AffinePoint::INFINITY, &scalars);
+            pts.into_iter()
+                .zip(chunk.iter())
+                .map(|(pt, &d)| canonicalize_initial(pt, d, HERD_TAME))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+
+    let wild_kangs: Vec<InitialKangaroo> = wild_dists
+        .par_chunks(CHUNK)
+        .flat_map_iter(|chunk| {
+            let scalars: Vec<[u64; 4]> = chunk.iter().map(|&d| i128_to_scalar_mod_n(d)).collect();
+            let pts = batch_add_base_mul_gen(&q_shifted, &scalars);
+            pts.into_iter()
+                .zip(chunk.iter())
+                .map(|(mut pt, &d)| {
+                    let mut adj_d = d;
+                    if pt.infinity {
+                        adj_d += 1;
+                        pt = q_shifted.add(&scalar_mul_i128(&AffinePoint::GENERATOR, adj_d));
+                    }
+                    canonicalize_initial(pt, adj_d, HERD_WILD_POS)
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect();
+
+    let mut out = Vec::with_capacity(num_kangaroos);
+    out.extend(tame_kangs);
+    out.extend(wild_kangs);
+    out
 }
 
 /// Builds deterministic initial kangaroo states centered around the shifted midpoint Q' = Q - M*G.

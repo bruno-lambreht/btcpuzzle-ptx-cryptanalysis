@@ -6,7 +6,7 @@ use libloading::Library;
 
 use crate::kangaroo_common::{
     DpCollisionTable, DpObservation, JumpTable, KangarooMode, SOTA_JUMP_TABLE_SIZE,
-    build_initial_kangaroos, wild_sign_to_herd,
+    SotaSearchConfig, build_initial_kangaroos, build_sota_kangaroos_configured, wild_sign_to_herd,
 };
 use crate::kangaroo_cpu::SolveMetrics;
 use crate::point::AffinePoint;
@@ -332,6 +332,7 @@ pub struct CudaKangarooEngine {
     ctx: *mut c_void,
     module: *mut c_void,
     step_kernel: *mut c_void,
+    step_v2_kernel: *mut c_void,
     #[cfg(test)]
     test_kernel: *mut c_void,
     pub device_name: String,
@@ -409,6 +410,21 @@ impl CudaKangarooEngine {
             return Err(e);
         }
 
+        let mut step_v2_kernel: *mut c_void = ptr::null_mut();
+        let step_v2_name = b"kangaroo_sota_v2_step\0";
+        if let Err(e) = check_cu(
+            unsafe {
+                (api.cu_module_get_function)(&mut step_v2_kernel, module, step_v2_name.as_ptr())
+            },
+            "cuModuleGetFunction(kangaroo_sota_v2_step)",
+        ) {
+            unsafe {
+                let _ = (api.cu_module_unload)(module);
+                let _ = (api.cu_ctx_destroy)(ctx);
+            }
+            return Err(e);
+        }
+
         #[cfg(test)]
         let mut test_kernel: *mut c_void = ptr::null_mut();
         #[cfg(test)]
@@ -431,6 +447,7 @@ impl CudaKangarooEngine {
             ctx,
             module,
             step_kernel,
+            step_v2_kernel,
             #[cfg(test)]
             test_kernel,
             device_name,
@@ -619,6 +636,438 @@ impl CudaKangarooEngine {
                 }
             }
         }
+    }
+
+    /// Solves a bounded-interval ECDLP target with full `SotaSearchConfig` control,
+    /// optional prebuilt `JumpTable`, and optional launch geometry `(blocks, batch, steps, dp_bits)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn solve_sota_configured(
+        &self,
+        bits: u32,
+        range_start: u128,
+        range_end: u128,
+        target_pubkey: AffinePoint,
+        cfg: &SotaSearchConfig,
+        seed_salt: u64,
+        prebuilt_jumps: Option<&JumpTable>,
+        geom_override: Option<(u32, u32, u32, u32)>,
+    ) -> Result<SolveMetrics, String> {
+        let (num_blocks, batch_per_thread, steps_per_dispatch, dp_bits) =
+            geom_override.unwrap_or_else(|| choose_cuda_launch_geometry(bits));
+        let num_threads = num_blocks * CUDA_BLOCK_SIZE;
+        let num_kangaroos = (num_threads * batch_per_thread) as usize;
+        let range_width = range_end - range_start + 1;
+        let dp_mask: u32 = ((1u64 << dp_bits) - 1) as u32;
+
+        let owned_table;
+        let jump_table = match prebuilt_jumps {
+            Some(t) => t,
+            None => {
+                owned_table = JumpTable::build_configured(range_width, num_kangaroos, cfg, seed_salt);
+                &owned_table
+            }
+        };
+        let initial = build_sota_kangaroos_configured(
+            range_start,
+            range_end,
+            target_pubkey,
+            num_kangaroos,
+            cfg,
+            seed_salt,
+        );
+
+        let cuda_jumps: Vec<CudaJump> = (0..jump_table.distances.len())
+            .map(|i| CudaJump {
+                x: jump_table.points[i].x.limbs,
+                y: jump_table.points[i].y.limbs,
+                dist_lo: jump_table.distances[i],
+                dist_hi: 0,
+            })
+            .collect();
+
+        let mut x_lo = Vec::with_capacity(num_kangaroos);
+        let mut x_hi = Vec::with_capacity(num_kangaroos);
+        let mut y_lo = Vec::with_capacity(num_kangaroos);
+        let mut y_hi = Vec::with_capacity(num_kangaroos);
+        let mut dist = Vec::with_capacity(num_kangaroos);
+        let mut meta = Vec::with_capacity(num_kangaroos);
+        for k in &initial {
+            let raw = k.distance as u128;
+            x_lo.push([k.point.x.limbs[0], k.point.x.limbs[1]]);
+            x_hi.push([k.point.x.limbs[2], k.point.x.limbs[3]]);
+            y_lo.push([k.point.y.limbs[0], k.point.y.limbs[1]]);
+            y_hi.push([k.point.y.limbs[2], k.point.y.limbs[3]]);
+            dist.push([raw as u64, (raw >> 64) as u64]);
+            if cfg.use_stateless_v2 {
+                meta.push(k.herd as u32);
+            } else {
+                meta.push(pack_meta(k.herd, k.last_jump));
+            }
+        }
+
+        let d_jumps = DeviceBuffer::alloc(&self.api, std::mem::size_of_val(cuda_jumps.as_slice()))?;
+        d_jumps.upload_slice(&cuda_jumps)?;
+        let soa = SoaBuffers::alloc_and_upload(&self.api, &x_lo, &x_hi, &y_lo, &y_hi, &dist, &meta)?;
+        let d_dp_out = DeviceBuffer::alloc(
+            &self.api,
+            (MAX_CUDA_DPS_PER_DISPATCH as usize) * std::mem::size_of::<CudaDpRecord>(),
+        )?;
+        let d_dp_counter = DeviceBuffer::alloc(&self.api, 4)?;
+        let d_adds_out = DeviceBuffer::alloc(&self.api, 8)?;
+
+        let mut host_dps = vec![
+            CudaDpRecord {
+                x: [0; 4],
+                dist_lo: 0,
+                dist_hi: 0,
+                wild_sign: 0,
+                y_is_odd: 0,
+                pad: 0,
+            };
+            MAX_CUDA_DPS_PER_DISPATCH as usize
+        ];
+
+        let mut collision_table = DpCollisionTable::new(range_start, range_end, target_pubkey);
+        let ops_per_dispatch = (num_kangaroos as u64) * (steps_per_dispatch as u64);
+        let max_ops_guard = (((range_width as f64).sqrt() * 25.0) as u64).max(ops_per_dispatch * 8);
+        let mut total_ops: u64 = 0;
+
+        let smem_bytes = (cfg.stored_jumps * std::mem::size_of::<CudaJump>()) as u32;
+        if cfg.use_stateless_v2 {
+            check_cu(
+                unsafe {
+                    (self.api.cu_func_set_attribute)(
+                        self.step_v2_kernel,
+                        CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES,
+                        smem_bytes as i32,
+                    )
+                },
+                "cuFuncSetAttribute(kangaroo_sota_v2_step)",
+            )?;
+        }
+
+        let mut p_jumps = d_jumps.ptr;
+        let mut p_x_lo = soa.x_lo.ptr;
+        let mut p_x_hi = soa.x_hi.ptr;
+        let mut p_y_lo = soa.y_lo.ptr;
+        let mut p_y_hi = soa.y_hi.ptr;
+        let mut p_dist = soa.dist.ptr;
+        let mut p_meta = soa.meta.ptr;
+        let mut p_pref_lo = soa.pref_lo.ptr;
+        let mut p_pref_hi = soa.pref_hi.ptr;
+        let mut p_dp_out = d_dp_out.ptr;
+        let mut p_dp_counter = d_dp_counter.ptr;
+        let mut p_adds_out = d_adds_out.ptr;
+        let mut p_num_threads = num_threads;
+        let mut p_batch = batch_per_thread;
+        let mut p_steps = steps_per_dispatch;
+        let mut p_stored_jumps = cfg.stored_jumps as u32;
+        let mut p_eff_mask = (cfg.effective_jumps() - 1) as u32;
+        let mut p_sym_virtual: u32 = if cfg.virtual_sym_jumps { 1 } else { 0 };
+        let mut p_dp_mask = dp_mask;
+        let mut p_max_dps = MAX_CUDA_DPS_PER_DISPATCH;
+        let mut p_sota_mode: u32 = 1;
+
+        let mut v1_args: [*mut c_void; 18] = [
+            (&mut p_jumps as *mut u64).cast(),
+            (&mut p_x_lo as *mut u64).cast(),
+            (&mut p_x_hi as *mut u64).cast(),
+            (&mut p_y_lo as *mut u64).cast(),
+            (&mut p_y_hi as *mut u64).cast(),
+            (&mut p_dist as *mut u64).cast(),
+            (&mut p_meta as *mut u64).cast(),
+            (&mut p_pref_lo as *mut u64).cast(),
+            (&mut p_pref_hi as *mut u64).cast(),
+            (&mut p_dp_out as *mut u64).cast(),
+            (&mut p_dp_counter as *mut u64).cast(),
+            (&mut p_num_threads as *mut u32).cast(),
+            (&mut p_batch as *mut u32).cast(),
+            (&mut p_steps as *mut u32).cast(),
+            (&mut p_eff_mask as *mut u32).cast(),
+            (&mut p_dp_mask as *mut u32).cast(),
+            (&mut p_max_dps as *mut u32).cast(),
+            (&mut p_sota_mode as *mut u32).cast(),
+        ];
+
+        let mut v2_args: [*mut c_void; 20] = [
+            (&mut p_jumps as *mut u64).cast(),
+            (&mut p_x_lo as *mut u64).cast(),
+            (&mut p_x_hi as *mut u64).cast(),
+            (&mut p_y_lo as *mut u64).cast(),
+            (&mut p_y_hi as *mut u64).cast(),
+            (&mut p_dist as *mut u64).cast(),
+            (&mut p_meta as *mut u64).cast(),
+            (&mut p_pref_lo as *mut u64).cast(),
+            (&mut p_pref_hi as *mut u64).cast(),
+            (&mut p_dp_out as *mut u64).cast(),
+            (&mut p_dp_counter as *mut u64).cast(),
+            (&mut p_adds_out as *mut u64).cast(),
+            (&mut p_num_threads as *mut u32).cast(),
+            (&mut p_batch as *mut u32).cast(),
+            (&mut p_steps as *mut u32).cast(),
+            (&mut p_stored_jumps as *mut u32).cast(),
+            (&mut p_eff_mask as *mut u32).cast(),
+            (&mut p_sym_virtual as *mut u32).cast(),
+            (&mut p_dp_mask as *mut u32).cast(),
+            (&mut p_max_dps as *mut u32).cast(),
+        ];
+
+        let started = Instant::now();
+
+        loop {
+            if total_ops > max_ops_guard {
+                return Err(format!(
+                    "SOTA config '{}' exceeded safety budget ({total_ops} > {max_ops_guard})",
+                    cfg.label
+                ));
+            }
+            d_dp_counter.zero_u32(1)?;
+            if cfg.use_stateless_v2 {
+                d_adds_out.zero_u32(2)?;
+                check_cu(
+                    unsafe {
+                        (self.api.cu_launch_kernel)(
+                            self.step_v2_kernel,
+                            num_blocks,
+                            1,
+                            1,
+                            CUDA_BLOCK_SIZE,
+                            1,
+                            1,
+                            smem_bytes,
+                            ptr::null_mut(),
+                            v2_args.as_mut_ptr(),
+                            ptr::null_mut(),
+                        )
+                    },
+                    "cuLaunchKernel(kangaroo_sota_v2_step)",
+                )?;
+                check_cu(unsafe { (self.api.cu_ctx_synchronize)() }, "sync v2")?;
+                let mut adds_arr = [0u64; 1];
+                d_adds_out.download_slice(&mut adds_arr)?;
+                total_ops += adds_arr[0];
+            } else {
+                check_cu(
+                    unsafe {
+                        (self.api.cu_launch_kernel)(
+                            self.step_kernel,
+                            num_blocks,
+                            1,
+                            1,
+                            CUDA_BLOCK_SIZE,
+                            1,
+                            1,
+                            0,
+                            ptr::null_mut(),
+                            v1_args.as_mut_ptr(),
+                            ptr::null_mut(),
+                        )
+                    },
+                    "cuLaunchKernel(kangaroo_cuda_step)",
+                )?;
+                check_cu(unsafe { (self.api.cu_ctx_synchronize)() }, "sync v1")?;
+                total_ops += ops_per_dispatch;
+            }
+
+            let mut dp_count_arr = [0u32; 1];
+            d_dp_counter.download_slice(&mut dp_count_arr)?;
+            let dp_count = dp_count_arr[0].min(MAX_CUDA_DPS_PER_DISPATCH) as usize;
+            if dp_count == 0 {
+                continue;
+            }
+
+            d_dp_out.download_slice(&mut host_dps[..dp_count])?;
+            for rec in &host_dps[..dp_count] {
+                let raw_dist = (rec.dist_lo as u128) | ((rec.dist_hi as u128) << 64);
+                let obs = DpObservation {
+                    x_limbs: rec.x,
+                    y_is_odd: rec.y_is_odd == 1,
+                    distance: raw_dist as i128,
+                    herd: wild_sign_to_herd(rec.wild_sign),
+                };
+                if let Some(recovered) = collision_table.insert_and_check(obs) {
+                    let elapsed = started.elapsed().as_secs_f64();
+                    let sqrt_n = (range_width as f64).sqrt();
+                    return Ok(SolveMetrics {
+                        backend: format!("cuda_ptx_v2[{}]", self.device_name),
+                        mode: cfg.label.to_string(),
+                        bits,
+                        recovered_key_hex: format!("{recovered:x}"),
+                        elapsed_seconds: elapsed,
+                        total_ops,
+                        ops_per_second: (total_ops as f64) / elapsed.max(1e-9),
+                        sqrt_n,
+                        empirical_constant_c: (total_ops as f64) / sqrt_n,
+                        total_dps: collision_table.total_dps,
+                        dp_bits,
+                        num_kangaroos,
+                    });
+                }
+            }
+        }
+    }
+
+    /// Raw throughput benchmark for `kangaroo_sota_v2_step` (measuring exact Gops/s with 256/512/1024 jumps).
+    pub fn benchmark_sota_v2_throughput(
+        &self,
+        num_blocks: u32,
+        batch_per_thread: u32,
+        steps_per_dispatch: u32,
+        dispatches: u32,
+        stored_jumps: usize,
+        virtual_sym: bool,
+    ) -> Result<(u64, f64, f64), String> {
+        let num_threads = num_blocks * CUDA_BLOCK_SIZE;
+        let num_kangaroos = (num_threads * batch_per_thread) as usize;
+        let range_start = 1u128 << 63;
+        let range_end = (1u128 << 64) - 1;
+        let range_width = range_end - range_start + 1;
+        let pubkey = crate::point::scalar_mul_gen_u128(range_start + 0x1234_5678_9ABC_DEF0);
+        let cfg = SotaSearchConfig {
+            stored_jumps,
+            virtual_sym_jumps: virtual_sym,
+            ..SotaSearchConfig::OPTIMIZED_DEFAULT
+        };
+        let jump_table = JumpTable::build_configured(range_width, num_kangaroos, &cfg, 0);
+        let initial =
+            build_sota_kangaroos_configured(range_start, range_end, pubkey, num_kangaroos, &cfg, 0);
+        let cuda_jumps: Vec<CudaJump> = (0..jump_table.distances.len())
+            .map(|i| CudaJump {
+                x: jump_table.points[i].x.limbs,
+                y: jump_table.points[i].y.limbs,
+                dist_lo: jump_table.distances[i],
+                dist_hi: 0,
+            })
+            .collect();
+        let mut x_lo = Vec::with_capacity(num_kangaroos);
+        let mut x_hi = Vec::with_capacity(num_kangaroos);
+        let mut y_lo = Vec::with_capacity(num_kangaroos);
+        let mut y_hi = Vec::with_capacity(num_kangaroos);
+        let mut dist = Vec::with_capacity(num_kangaroos);
+        let mut meta = Vec::with_capacity(num_kangaroos);
+        for k in &initial {
+            let raw = k.distance as u128;
+            x_lo.push([k.point.x.limbs[0], k.point.x.limbs[1]]);
+            x_hi.push([k.point.x.limbs[2], k.point.x.limbs[3]]);
+            y_lo.push([k.point.y.limbs[0], k.point.y.limbs[1]]);
+            y_hi.push([k.point.y.limbs[2], k.point.y.limbs[3]]);
+            dist.push([raw as u64, (raw >> 64) as u64]);
+            meta.push(k.herd as u32);
+        }
+        let d_jumps = DeviceBuffer::alloc(&self.api, std::mem::size_of_val(cuda_jumps.as_slice()))?;
+        d_jumps.upload_slice(&cuda_jumps)?;
+        let soa = SoaBuffers::alloc_and_upload(&self.api, &x_lo, &x_hi, &y_lo, &y_hi, &dist, &meta)?;
+        let d_dp_out = DeviceBuffer::alloc(&self.api, 4096 * std::mem::size_of::<CudaDpRecord>())?;
+        let d_dp_counter = DeviceBuffer::alloc(&self.api, 4)?;
+        let d_adds_out = DeviceBuffer::alloc(&self.api, 8)?;
+
+        let smem_bytes = (stored_jumps * std::mem::size_of::<CudaJump>()) as u32;
+        check_cu(
+            unsafe {
+                (self.api.cu_func_set_attribute)(
+                    self.step_v2_kernel,
+                    CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES,
+                    smem_bytes as i32,
+                )
+            },
+            "cuFuncSetAttribute(v2 bench)",
+        )?;
+
+        let mut p_jumps = d_jumps.ptr;
+        let mut p_x_lo = soa.x_lo.ptr;
+        let mut p_x_hi = soa.x_hi.ptr;
+        let mut p_y_lo = soa.y_lo.ptr;
+        let mut p_y_hi = soa.y_hi.ptr;
+        let mut p_dist = soa.dist.ptr;
+        let mut p_meta = soa.meta.ptr;
+        let mut p_pref_lo = soa.pref_lo.ptr;
+        let mut p_pref_hi = soa.pref_hi.ptr;
+        let mut p_dp_out = d_dp_out.ptr;
+        let mut p_dp_counter = d_dp_counter.ptr;
+        let mut p_adds_out = d_adds_out.ptr;
+        let mut p_num_threads = num_threads;
+        let mut p_batch = batch_per_thread;
+        let mut p_steps = steps_per_dispatch;
+        let mut p_stored = stored_jumps as u32;
+        let mut p_eff_mask = (cfg.effective_jumps() - 1) as u32;
+        let mut p_sym: u32 = if virtual_sym { 1 } else { 0 };
+        let mut p_dp_mask = (1u32 << 24) - 1;
+        let mut p_max_dps = 4096u32;
+
+        let mut args: [*mut c_void; 20] = [
+            (&mut p_jumps as *mut u64).cast(),
+            (&mut p_x_lo as *mut u64).cast(),
+            (&mut p_x_hi as *mut u64).cast(),
+            (&mut p_y_lo as *mut u64).cast(),
+            (&mut p_y_hi as *mut u64).cast(),
+            (&mut p_dist as *mut u64).cast(),
+            (&mut p_meta as *mut u64).cast(),
+            (&mut p_pref_lo as *mut u64).cast(),
+            (&mut p_pref_hi as *mut u64).cast(),
+            (&mut p_dp_out as *mut u64).cast(),
+            (&mut p_dp_counter as *mut u64).cast(),
+            (&mut p_adds_out as *mut u64).cast(),
+            (&mut p_num_threads as *mut u32).cast(),
+            (&mut p_batch as *mut u32).cast(),
+            (&mut p_steps as *mut u32).cast(),
+            (&mut p_stored as *mut u32).cast(),
+            (&mut p_eff_mask as *mut u32).cast(),
+            (&mut p_sym as *mut u32).cast(),
+            (&mut p_dp_mask as *mut u32).cast(),
+            (&mut p_max_dps as *mut u32).cast(),
+        ];
+
+        // Warmup
+        d_dp_counter.zero_u32(1)?;
+        d_adds_out.zero_u32(2)?;
+        check_cu(
+            unsafe {
+                (self.api.cu_launch_kernel)(
+                    self.step_v2_kernel,
+                    num_blocks,
+                    1,
+                    1,
+                    CUDA_BLOCK_SIZE,
+                    1,
+                    1,
+                    smem_bytes,
+                    ptr::null_mut(),
+                    args.as_mut_ptr(),
+                    ptr::null_mut(),
+                )
+            },
+            "v2 warmup",
+        )?;
+        check_cu(unsafe { (self.api.cu_ctx_synchronize)() }, "v2 warmup sync")?;
+
+        d_adds_out.zero_u32(2)?;
+        let started = Instant::now();
+        for _ in 0..dispatches {
+            d_dp_counter.zero_u32(1)?;
+            check_cu(
+                unsafe {
+                    (self.api.cu_launch_kernel)(
+                        self.step_v2_kernel,
+                        num_blocks,
+                        1,
+                        1,
+                        CUDA_BLOCK_SIZE,
+                        1,
+                        1,
+                        smem_bytes,
+                        ptr::null_mut(),
+                        args.as_mut_ptr(),
+                        ptr::null_mut(),
+                    )
+                },
+                "v2 bench",
+            )?;
+        }
+        check_cu(unsafe { (self.api.cu_ctx_synchronize)() }, "v2 bench sync")?;
+        let elapsed = started.elapsed().as_secs_f64();
+        let mut adds = [0u64; 1];
+        d_adds_out.download_slice(&mut adds)?;
+        Ok((adds[0], elapsed, (adds[0] as f64) / elapsed.max(1e-9)))
     }
 
     pub fn benchmark_alu_ceiling(&self, num_blocks: u32, batch: u32, steps: u32) -> Result<f64, String> {
@@ -986,5 +1435,33 @@ mod tests {
             .solve(bits, range_start, range_end, pubkey, KangarooMode::SotaEquivalence, None)
             .expect("CUDA PTX SOTA Kangaroo failed on puzzle #32");
         assert_eq!(metrics.recovered_key_hex, "b862a62e");
+    }
+
+    #[test]
+    fn test_cuda_ptx_sota_v2_virtual_sym_solves_puzzle_32() {
+        let engine = CudaKangarooEngine::new().expect("Failed initializing CUDA PTX engine");
+        let bits = 32;
+        let range_start = 1u128 << (bits - 1);
+        let range_end = (1u128 << bits) - 1;
+        let expected = 0xb862a62eu128;
+        let pubkey = scalar_mul_gen_u128(expected);
+
+        let direct_cfg = SotaSearchConfig {
+            label: "test_v2_direct256",
+            use_stateless_v2: true,
+            stored_jumps: 256,
+            virtual_sym_jumps: false,
+            ..SotaSearchConfig::OPTIMIZED_DEFAULT
+        };
+        let m_dir = engine
+            .solve_sota_configured(bits, range_start, range_end, pubkey, &direct_cfg, 1, None, None)
+            .expect("SOTA v2 direct 256 jumps failed on puzzle #32");
+        assert_eq!(m_dir.recovered_key_hex, "b862a62e");
+
+        let sym_cfg = SotaSearchConfig::OPTIMIZED_DEFAULT;
+        let m_sym = engine
+            .solve_sota_configured(bits, range_start, range_end, pubkey, &sym_cfg, 2, None, None)
+            .expect("SOTA v2 virtual +/-J 512 jumps failed on puzzle #32");
+        assert_eq!(m_sym.recovered_key_hex, "b862a62e");
     }
 }

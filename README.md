@@ -2,11 +2,11 @@
 
 Rust 2024 · CUDA PTX `sm_89` · C++17 · Python 3.11+ · MIT OR Apache-2.0
 
-Inline Ada Lovelace (`sm_89`) CUDA PTX engines for secp256k1 Pollard's Kangaroo, `btcpuzzle.info` `tw-v3` Shared Kangaroo (Puzzle #140), and Bitcoin Puzzle #71 P2PKH scanning, compiled and JIT-loaded directly from Rust via `nvcuda.dll` with no `nvcc` or MSVC toolchain. Includes async `btcpuzzle.info` pool workers (solo range + shared `#140` DP submission), multi-GPU range splitting, a native C++17 BKZ-20 lattice reducer, a 14–32 bit `secp256k1`-isomorphic hypothesis lab, and eleven reproducible cryptanalysis reports on the Bitcoin Puzzle Challenge (#1–#160).
+Inline Ada Lovelace (`sm_89`) CUDA PTX engines for secp256k1 Pollard's Kangaroo, `btcpuzzle.info` `tw-v3` Shared Kangaroo (Puzzle #140), and Bitcoin Puzzle #71 P2PKH scanning, compiled and JIT-loaded directly from Rust via `nvcuda.dll` with no `nvcc` or MSVC toolchain. Includes async `btcpuzzle.info` pool workers (solo range + shared `#140` DP submission), multi-GPU range splitting, a native C++17 BKZ-20 lattice reducer, a 14–32 bit `secp256k1`-isomorphic hypothesis lab, and twelve reproducible cryptanalysis and PTX engineering reports on the Bitcoin Puzzle Challenge (#1–#160).
 
 ## Components
 
-- **Kangaroo PTX (`kangaroo_rs/src/ptx_gen.rs`)** — secp256k1 bounded-interval ECDLP solver using warp-uniform early-exit Bernstein–Yang SafeGCD (`k ∈ {9,10,11,12}`), $P \sim -P$ equivalence classes, and deterministic 2-cycle/4-cycle escape (`114 regs · 0 spills`).
+- **Kangaroo PTX (`kangaroo_rs/src/ptx_gen.rs`, `src/c_bench.rs`)** — secp256k1 bounded-interval ECDLP solver using warp-uniform early-exit Bernstein–Yang SafeGCD (`k ∈ {9,10,11,12}`), history-free `sota-v2` look-ahead (`undoes`), Sidon-filtered jump tables, and Virtual 2× `±J` jump expansion (`512` jumps in 20 KB smem / `1,024` in 40 KB smem, `112 regs · 0 spills`).
 - **`tw-v3` Shared Kangaroo PTX (`kangaroo_rs/src/tw_v3_ptx.rs`, `src/tw_v3.rs`)** — bit-exact `btcpuzzle.info` negation-map engine for Puzzle #140: 512 server jumps in 40 KB dynamic shared memory, history-free look-ahead 2-cycle avoidance (`undoes`), 160-bit signed distances, Brent cycle checkpoints, CPU `verify_dp` + `verify_audit` self-check, single-DMA GPU scatter reseed, and atomic `BPKC3` checkpointing (`140 regs · 0 spills`).
 - **Split-Kernel Puzzle #71 PTX (`kangaroo_rs/src/p71_ptx.rs`, `src/p71_cuda.rs`)** — contiguous `C ± i·G` dual-key scanner splitting SafeGCD (`104 regs`) and SHA-256 + RIPEMD-160 + 2-stage 64-bit Bloom (`118 regs · 0 spills`, 5 blocks/SM) for 1–16 simultaneous target/PoW addresses with multi-GPU `--device 0|0,1|all` partitioning.
 - **Async Pool Workers (`pool/pool_client.py`, `pool/kangaroo_pool_client.py`)** — async `httpx` clients for `btcpuzzle.info` solo range scanning (`GET/PUT /puzzle/{bits}/range`, `HashedProofKey`), `#140` shared Kangaroo DP streaming (`GET /params`, `GET /job`, `POST /dp`), generic JSON REST pools, and a non-overlapping local range ledger.
@@ -22,7 +22,7 @@ flowchart LR
     Shared <--> Ckpt["BPKC3 checkpoint + journal"]
     Rust -->|"inline sm_89 PTX"| Driver["nvcuda.dll"]
 
-    PARI["PARI/GP 2.19"] --> Reports["reports/ (11 audits)"]
+    PARI["PARI/GP 2.19"] --> Reports["reports/ (12 audits)"]
     BKZ["C++17 bkz_engine"] --> Reports
     Py["gmpy2 · sympy · galois"] --> Reports
 ```
@@ -38,7 +38,8 @@ All measurements were taken on a single NVIDIA GeForce RTX 4070 (`sm_89`, 46 SMs
 | `kangaroo_cpu` | EC add (Montgomery batch) | Rust `rayon` (12 threads) | — | 38.99&nbsp;Mops/s | 1.0× |
 | `kangaroo_gpu` | EC add (32-bit limbs) | `wgpu` WGSL (DX12) | — | 136.13&nbsp;Mops/s | 3.5× |
 | `tw_v3_cuda` | `#140` `tw-v3` (512 jumps, 40 KB smem) | Inline PTX `sm_89` | `140 regs · 0 spills` | 2,212.27&nbsp;Mops/s | 56.7× |
-| `kangaroo_cuda` | EC add (`P ~ -P`, early-exit SafeGCD) | Inline PTX `sm_89` | `114 regs · 0 spills` | 2,347.06&nbsp;Mops/s | 60.2× |
+| `kangaroo_cuda` (`sota-v2`) | EC add (`P ~ -P`, Virtual `±J` 512 jumps, 20 KB) | Inline PTX `sm_89` | `112 regs · 0 spills` | 2,321.00&nbsp;Mops/s | 59.5× |
+| `kangaroo_cuda` (early-exit) | EC add (`P ~ -P`, SafeGCD `k ∈ {9..12}`) | Inline PTX `sm_89` | `114 regs · 0 spills` | 2,347.06&nbsp;Mops/s | 60.2× |
 | `p71_cuda` (split) | EC + SHA-256 + RIPEMD-160 + Bloom | Inline PTX `sm_89` | `104 / 118 regs · 0 spills` | 2,300.25&nbsp;Mkeys/s | — |
 
 ### Verified blind runs and live pool tests
@@ -52,11 +53,11 @@ Every puzzle solve below received only the target public key (Kangaroo) or Base5
 | #38 | `btcpuzzle_info` live solo | — | 1.914 | 2.25&nbsp;Gkeys/s | Range `3C` (7 targets), 6/6 PoW `isSuccess: true` |
 | #56 | `solve cuda sota` (pubkey) | `9d18b63ac4ffdf` | 0.138 | 1.18&nbsp;Gops/s | $c = 0.86$, `dp=10` |
 | #60 | `solve cuda sota` (pubkey) | `fc07a1825367bbe` | 1.430 | 1.56&nbsp;Gops/s | $c = 2.93$, `dp=11` |
-| #64 | `solve cuda sota` (pubkey) | `f7051f27b09112d4` | 1.589 | 1.87&nbsp;Gops/s | $c = 0.98$, `dp=12` |
-| #65 | `solve cuda sota` (pubkey) | `1a838b13505b26867` | 3.360 | 1.84&nbsp;Gops/s | $c = 1.44$, `dp=12` |
-| #70 | `solve cuda sota` (pubkey) | `349b84b6431a6c4ef1` | 33.424 | 1.97&nbsp;Gops/s | $c = 2.70$, 3.99M DPs, `dp=14` |
+| #64 | `solve cuda sota-v2` (pubkey) | `f7051f27b09112d4` | 1.861 | 1.94&nbsp;Gops/s | $c = 1.19$, Virtual `±J` 512 jumps |
+| #65 | `solve cuda sota-v2` (pubkey) | `1a838b13505b26867` | 1.334 | 2.01&nbsp;Gops/s | $c = 0.62$, Virtual `±J` 512 jumps |
+| #70 | `solve cuda sota-v2` (pubkey) | `349b84b6431a6c4ef1` | 16.947 | 2.16&nbsp;Gops/s | $c = 1.51$, 36.6B ops, `dp=14` |
 | #71 | `p71-scan` / `local_ledger` | — | 10.030 | 2.27&nbsp;Gkeys/s | 22.76B keys scanned; $2^{45}$ chunk in ~4.3h |
-| #140 | `btcpuzzle_info` live `tw-v3` | — | 96.190 | 2.21&nbsp;Gops/s peak | 146.4B ops, 3/3 DPs accepted (`0` invalid/dup), 0.25s `BPKC3` resume |
+| #140 | `btcpuzzle_info` live `tw-v3` | — | 45.710 | 1.94&nbsp;Gops/s | 88.5B ops (`2.21` peak), 4/4 DPs accepted (`0` invalid/dup), 0.14s `BPKC3` resume |
 
 ### PTX design notes
 
@@ -82,6 +83,7 @@ All 160 challenge records were verified independently (`secp256k1`, SHA-256, RIP
 | Coppersmith-BKZ + BSGS (#140–#160) | Planted $p_{256}$ root recovered; $\alpha_{\max} = 0.113$ (Newton $1/6$ vs $0.50$); 688M BSGS = 0 | [coppersmith_bkz_140_160.md](reports/coppersmith_bkz_140_160.md) |
 | Xedni lifts, isogenies, Cheon (#140–#160) | Real $\tilde{E}/\mathbb{Q}$ lifts hit 3056–4980b $\Delta$; $\ell \le 13$ isogenies preserve $n$; 2.83M checks = 0 | [xedni_group_attack_140_160.md](reports/xedni_group_attack_140_160.md) |
 | 14–32b Hypothesis Lab (Exp A / B / C) | 100% planted controls; $S_3$ sumset collapse ($\alpha = 0.505$); BKZ zero-leak `0/25` ($4.70\times\text{GH}$); Shared-Tame $\Theta(\sqrt{M})$ (`432/432`, $R^2 = 0.9996$) | [hypothesis_lab_report.md](reports/hypothesis_lab_report.md) |
+| Kangaroo $c$ & `sota-v2` PTX engineering | `112 regs · 0 spills`; Virtual `±J` 512 jumps `2.32 Gops/s` (20 KB); $R=250$ $c = 1.37$; `#70` in `16.95 s`; 2D GLV 6-fold `1.663×` ($p = 1.5\times 10^{-5}$) | [constant_c_optimization_report.md](reports/constant_c_optimization_report.md) |
 | Consolidated summary | Extrapolations through #160 and 6/6 stack health check | [research_summary.md](reports/research_summary.md) |
 
 Portuguese originals of the initial statistical, PRNG, and consolidated reports are preserved in [reports-pt-br/](reports-pt-br/).
@@ -114,8 +116,12 @@ cargo test --release
 .\target\release\kangaroo_rs.exe ptx-tune
 .\target\release\kangaroo_rs.exe p71-tune
 .\target\release\kangaroo_rs.exe tw-v3-bench
+.\target\release\kangaroo_rs.exe tw-v3-cycle-tune
+.\target\release\kangaroo_rs.exe c-bench 44 100
+.\target\release\kangaroo_rs.exe c-ab 44 250
+.\target\release\kangaroo_rs.exe glv-2d-bench 80
 
-.\target\release\kangaroo_rs.exe solve 70 cuda sota
+.\target\release\kangaroo_rs.exe solve 70 cuda sota-v2
 .\target\release\kangaroo_rs.exe p71-solve 32
 .\target\release\kangaroo_rs.exe p71-scan 10
 ```
@@ -164,11 +170,11 @@ uv run python -m analysis.summarize_benchmark
 
 ```text
 btcpuzzle-ptx-cryptanalysis/
-├── kangaroo_rs/src/     # Rust + WGSL + inline sm_89 PTX engines (ptx_gen.rs, p71_ptx.rs, tw_v3_ptx.rs, tw_v3.rs)
+├── kangaroo_rs/src/     # Rust + WGSL + inline sm_89 PTX engines (ptx_gen.rs, p71_ptx.rs, tw_v3_ptx.rs, c_bench.rs)
 ├── pool/                # Async pool clients (#71 solo + #140 tw-v3 shared + local_ledger) & E2E harness
 ├── tools/lattice/       # C++17 BigInt + 640-bit FloatMP LLL/DeepLLL/BKZ-20 reducer
-├── analysis/            # Dataset verifier, PARI/GP scripts, and algebraic cryptanalysis modules
-├── reports/             # 11 verified English audit and benchmark reports (.md + .json)
+├── analysis/            # Dataset verifier, PARI/GP scripts, hypothesis lab, and algebraic cryptanalysis modules
+├── reports/             # 12 verified English audit and benchmark reports (.md + .json)
 ├── reports-pt-br/       # Portuguese (PT-BR) originals of the initial reports
 ├── .agents/skills/      # Local Antigravity skill (ecdlp-cryptanalysis)
 ├── .env.example         # Environment variable template

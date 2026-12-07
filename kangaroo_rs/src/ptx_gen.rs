@@ -883,6 +883,8 @@ pub fn generate_inline_ptx() -> String {
 .target sm_89
 .address_size 64
 
+.extern .shared .align 16 .b8 smem_sota[];
+
 .visible .entry test_fe_ops(
     .param .u64 p_a,
     .param .u64 p_b,
@@ -1427,6 +1429,406 @@ PASS2_DONE:
     bra STEP_LOOP;
 
 KERNEL_EXIT:
+    ret;
+}}
+
+// History-free SOTA v2 Kangaroo kernel:
+// - Dynamic shared memory supporting 128..1024 stored jumps (up to 80 KB on sm_89)
+// - Optional Virtual 2x (+/-J) jump expansion (p_sym_virtual=1): 256 stored jumps (20 KB) -> 512 effective jumps,
+//   512 stored jumps (40 KB) -> 1024 effective jumps, ZERO extra fe_mul!
+// - 100% stateless look-ahead 2-cycle avoidance (merged Tame & Wild trails NEVER diverge!)
+// - Warp-uniform early-exit SafeGCD batch inversion.
+.visible .entry kangaroo_sota_v2_step(
+    .param .u64 p_jumps,
+    .param .u64 p_x_lo,
+    .param .u64 p_x_hi,
+    .param .u64 p_y_lo,
+    .param .u64 p_y_hi,
+    .param .u64 p_dist,
+    .param .u64 p_meta,
+    .param .u64 p_pref_lo,
+    .param .u64 p_pref_hi,
+    .param .u64 p_dp_out,
+    .param .u64 p_dp_counter,
+    .param .u64 p_adds_out,
+    .param .u32 p_num_threads,
+    .param .u32 p_batch_per_thread,
+    .param .u32 p_steps_per_dispatch,
+    .param .u32 p_stored_jumps,
+    .param .u32 p_eff_jump_mask,
+    .param .u32 p_sym_virtual,
+    .param .u32 p_dp_mask,
+    .param .u32 p_max_dps
+)
+{{
+    .reg .u32 %r_tid, %r_ntid, %r_ctaid, %gid;
+    .reg .u32 %num_threads, %batch, %steps, %stored_jumps, %eff_mask, %sym_virt, %dp_mask, %max_dps;
+    .reg .u32 %copy_idx, %smem_off32, %step, %b, %rev, %k_idx;
+    .reg .u32 %meta_val, %herd, %ahead, %j_idx, %base_idx, %neg_jump, %rx_j, %target_j, %y_odd32, %dp_low, %slot, %tmp32;
+    .reg .s32 %wild_sign;
+    .reg .u64 %jumps_base, %x_lo_base, %x_hi_base, %y_lo_base, %y_hi_base, %dist_base, %meta_base;
+    .reg .u64 %pref_lo_base, %pref_hi_base, %dp_base, %cnt_ptr;
+    .reg .u64 %smem_base, %j_gptr, %j_sptr, %ptr16, %ptr4, %dp_ptr, %off16, %off4, %off64, %local_adds;
+    .reg .u64 %run0, %run1, %run2, %run3, %inv0, %inv1, %inv2, %inv3;
+    .reg .u64 %px0, %px1, %px2, %px3, %py0, %py1, %py2, %py3;
+    .reg .u64 %jx0, %jx1, %jx2, %jx3, %jy0, %jy1, %jy2, %jy3;
+    .reg .u64 %dx0, %dx1, %dx2, %dx3, %dy0, %dy1, %dy2, %dy3;
+    .reg .u64 %pr0, %pr1, %pr2, %pr3, %idx0, %idx1, %idx2, %idx3;
+    .reg .u64 %lam0, %lam1, %lam2, %lam3, %rx0, %rx1, %rx2, %rx3, %ry0, %ry1, %ry2, %ry3;
+    .reg .u64 %t0, %t1, %t2, %t3, %d_lo, %d_hi, %jd_lo, %jd_hi;
+    .reg .u64 %zero, %k_const, %p0, %p1, %dx_or, %odd_bit, %tmp64;
+    .reg .pred %p_ok, %p_copy, %p_step, %p_b, %p_sym, %p_negj, %p_dx_nz, %p_odd, %p_undo, %p_dp, %p_slot, %p_w1, %p_w2;
+
+    mov.u32 %r_tid, %tid.x;
+    mov.u32 %r_ntid, %ntid.x;
+    mov.u32 %r_ctaid, %ctaid.x;
+    mad.lo.u32 %gid, %r_ctaid, %r_ntid, %r_tid;
+
+    ld.param.u64 %jumps_base, [p_jumps];
+    ld.param.u32 %stored_jumps, [p_stored_jumps];
+    mov.u64 %smem_base, smem_sota;
+
+    mov.u32 %copy_idx, %r_tid;
+V2_LOAD_JUMPS:
+    setp.lt.u32 %p_copy, %copy_idx, %stored_jumps;
+    @!%p_copy bra V2_LOAD_JUMPS_DONE;
+
+    mul.wide.u32 %off64, %copy_idx, 80;
+    add.u64 %j_gptr, %jumps_base, %off64;
+    mul.lo.u32 %smem_off32, %copy_idx, 80;
+    cvt.u64.u32 %off64, %smem_off32;
+    add.u64 %j_sptr, %smem_base, %off64;
+
+    ld.global.v2.u64 {{%jx0, %jx1}}, [%j_gptr + 0];
+    ld.global.v2.u64 {{%jx2, %jx3}}, [%j_gptr + 16];
+    ld.global.v2.u64 {{%jy0, %jy1}}, [%j_gptr + 32];
+    ld.global.v2.u64 {{%jy2, %jy3}}, [%j_gptr + 48];
+    ld.global.v2.u64 {{%jd_lo, %jd_hi}}, [%j_gptr + 64];
+
+    st.shared.v2.u64 [%j_sptr + 0], {{%jx0, %jx1}};
+    st.shared.v2.u64 [%j_sptr + 16], {{%jx2, %jx3}};
+    st.shared.v2.u64 [%j_sptr + 32], {{%jy0, %jy1}};
+    st.shared.v2.u64 [%j_sptr + 48], {{%jy2, %jy3}};
+    st.shared.v2.u64 [%j_sptr + 64], {{%jd_lo, %jd_hi}};
+
+    add.u32 %copy_idx, %copy_idx, %r_ntid;
+    bra V2_LOAD_JUMPS;
+
+V2_LOAD_JUMPS_DONE:
+    bar.sync 0;
+
+    ld.param.u32 %num_threads, [p_num_threads];
+    setp.lt.u32 %p_ok, %gid, %num_threads;
+    @!%p_ok bra V2_EXIT;
+
+    ld.param.u64 %x_lo_base, [p_x_lo];
+    ld.param.u64 %x_hi_base, [p_x_hi];
+    ld.param.u64 %y_lo_base, [p_y_lo];
+    ld.param.u64 %y_hi_base, [p_y_hi];
+    ld.param.u64 %dist_base, [p_dist];
+    ld.param.u64 %meta_base, [p_meta];
+    ld.param.u64 %pref_lo_base, [p_pref_lo];
+    ld.param.u64 %pref_hi_base, [p_pref_hi];
+    ld.param.u64 %dp_base, [p_dp_out];
+    ld.param.u64 %cnt_ptr, [p_dp_counter];
+
+    ld.param.u32 %batch, [p_batch_per_thread];
+    ld.param.u32 %steps, [p_steps_per_dispatch];
+    ld.param.u32 %eff_mask, [p_eff_jump_mask];
+    ld.param.u32 %sym_virt, [p_sym_virtual];
+    ld.param.u32 %dp_mask, [p_dp_mask];
+    ld.param.u32 %max_dps, [p_max_dps];
+    setp.ne.u32 %p_sym, %sym_virt, 0;
+
+    mov.u64 %zero, 0;
+    mov.u64 %k_const, {K_HEX};
+    mov.u64 %p0, {P0_HEX};
+    mov.u64 %p1, {P1_HEX};
+    mov.u64 %local_adds, 0;
+
+    mov.u32 %step, 0;
+V2_STEP_LOOP:
+    setp.lt.u32 %p_step, %step, %steps;
+    @!%p_step bra V2_FLUSH_ADDS;
+
+    mov.u64 %run0, 1;
+    mov.u64 %run1, 0;
+    mov.u64 %run2, 0;
+    mov.u64 %run3, 0;
+
+    mov.u32 %b, 0;
+V2_PASS1_LOOP:
+    setp.lt.u32 %p_b, %b, %batch;
+    @!%p_b bra V2_PASS1_DONE;
+
+    mad.lo.u32 %k_idx, %b, %num_threads, %gid;
+    mul.wide.u32 %off16, %k_idx, 16;
+    mul.wide.u32 %off4, %k_idx, 4;
+
+    add.u64 %ptr16, %pref_lo_base, %off16;
+    st.global.v2.u64 [%ptr16], {{%run0, %run1}};
+    add.u64 %ptr16, %pref_hi_base, %off16;
+    st.global.v2.u64 [%ptr16], {{%run2, %run3}};
+
+    add.u64 %ptr16, %x_lo_base, %off16;
+    ld.global.v2.u64 {{%px0, %px1}}, [%ptr16];
+    add.u64 %ptr16, %x_hi_base, %off16;
+    ld.global.v2.u64 {{%px2, %px3}}, [%ptr16];
+
+    add.u64 %ptr4, %meta_base, %off4;
+    ld.global.u32 %meta_val, [%ptr4];
+    shr.b32 %ahead, %meta_val, 8;
+    and.b32 %ahead, %ahead, 0xFFF;
+    cvt.u32.u64 %j_idx, %px0;
+    add.u32 %j_idx, %j_idx, %ahead;
+    and.b32 %j_idx, %j_idx, %eff_mask;
+
+    shr.b32 %tmp32, %j_idx, 1;
+    selp.u32 %base_idx, %tmp32, %j_idx, %p_sym;
+
+    mul.lo.u32 %smem_off32, %base_idx, 80;
+    cvt.u64.u32 %off64, %smem_off32;
+    add.u64 %j_sptr, %smem_base, %off64;
+    ld.shared.v2.u64 {{%jx0, %jx1}}, [%j_sptr + 0];
+    ld.shared.v2.u64 {{%jx2, %jx3}}, [%j_sptr + 16];"
+    );
+
+    emit_fe_sub(&mut out, "v21dx", dx, jx, px);
+    let _ = writeln!(
+        out,
+        "    or.b64 %dx_or, %dx0, %dx1;
+    or.b64 %dx_or, %dx_or, %dx2;
+    or.b64 %dx_or, %dx_or, %dx3;
+    setp.ne.u64 %p_dx_nz, %dx_or, 0;
+    @!%p_dx_nz bra V2_PASS1_NEXT;"
+    );
+    emit_fe_mul(&mut out, "v21mul", run, run, dx);
+
+    let _ = writeln!(
+        out,
+        "V2_PASS1_NEXT:
+    add.u32 %b, %b, 1;
+    bra V2_PASS1_LOOP;
+
+V2_PASS1_DONE:"
+    );
+    emit_fe_inv_inline(&mut out, "v2inv", inv, run);
+
+    let _ = writeln!(
+        out,
+        "    mov.u32 %rev, 0;
+V2_PASS2_LOOP:
+    setp.lt.u32 %p_b, %rev, %batch;
+    @!%p_b bra V2_PASS2_DONE;
+
+    sub.u32 %b, %batch, 1;
+    sub.u32 %b, %b, %rev;
+    mad.lo.u32 %k_idx, %b, %num_threads, %gid;
+    mul.wide.u32 %off16, %k_idx, 16;
+    mul.wide.u32 %off4, %k_idx, 4;
+
+    add.u64 %ptr16, %x_lo_base, %off16;
+    ld.global.v2.u64 {{%px0, %px1}}, [%ptr16];
+    add.u64 %ptr16, %x_hi_base, %off16;
+    ld.global.v2.u64 {{%px2, %px3}}, [%ptr16];
+    add.u64 %ptr16, %y_lo_base, %off16;
+    ld.global.v2.u64 {{%py0, %py1}}, [%ptr16];
+    add.u64 %ptr16, %y_hi_base, %off16;
+    ld.global.v2.u64 {{%py2, %py3}}, [%ptr16];
+
+    add.u64 %ptr4, %meta_base, %off4;
+    ld.global.u32 %meta_val, [%ptr4];
+    and.b32 %herd, %meta_val, 0xFF;
+    shr.b32 %ahead, %meta_val, 8;
+    and.b32 %ahead, %ahead, 0xFFF;
+
+    cvt.u32.u64 %j_idx, %px0;
+    add.u32 %j_idx, %j_idx, %ahead;
+    and.b32 %j_idx, %j_idx, %eff_mask;
+
+    shr.b32 %tmp32, %j_idx, 1;
+    selp.u32 %base_idx, %tmp32, %j_idx, %p_sym;
+    and.b32 %tmp32, %j_idx, 1;
+    selp.u32 %neg_jump, %tmp32, 0, %p_sym;
+    setp.ne.u32 %p_negj, %neg_jump, 0;
+
+    mul.lo.u32 %smem_off32, %base_idx, 80;
+    cvt.u64.u32 %off64, %smem_off32;
+    add.u64 %j_sptr, %smem_base, %off64;
+    ld.shared.v2.u64 {{%jx0, %jx1}}, [%j_sptr + 0];
+    ld.shared.v2.u64 {{%jx2, %jx3}}, [%j_sptr + 16];"
+    );
+
+    emit_fe_sub(&mut out, "v22dx", dx, jx, px);
+    let _ = writeln!(
+        out,
+        "    or.b64 %dx_or, %dx0, %dx1;
+    or.b64 %dx_or, %dx_or, %dx2;
+    or.b64 %dx_or, %dx_or, %dx3;
+    setp.ne.u64 %p_dx_nz, %dx_or, 0;
+    @%p_dx_nz bra V2_DO_ADD;
+
+    // P == +/-J: advance look-ahead deterministically so kangaroo never stalls.
+    add.u32 %ahead, %ahead, 1;
+    and.b32 %ahead, %ahead, %eff_mask;
+    shl.b32 %tmp32, %ahead, 8;
+    or.b32 %meta_val, %herd, %tmp32;
+    st.global.u32 [%ptr4], %meta_val;
+    bra V2_PASS2_NEXT;
+
+V2_DO_ADD:
+    add.u64 %local_adds, %local_adds, 1;
+    add.u64 %ptr16, %pref_lo_base, %off16;
+    ld.global.v2.u64 {{%pr0, %pr1}}, [%ptr16];
+    add.u64 %ptr16, %pref_hi_base, %off16;
+    ld.global.v2.u64 {{%pr2, %pr3}}, [%ptr16];"
+    );
+
+    emit_fe_mul(&mut out, "v22idx", idx, inv, pr);
+    emit_fe_mul(&mut out, "v22inv", inv, inv, dx);
+
+    let _ = writeln!(
+        out,
+        "    ld.shared.v2.u64 {{%jy0, %jy1}}, [%j_sptr + 32];
+    ld.shared.v2.u64 {{%jy2, %jy3}}, [%j_sptr + 48];
+    ld.shared.v2.u64 {{%jd_lo, %jd_hi}}, [%j_sptr + 64];
+
+    // Virtual -J: negate jy mod p (zero fe_mul cost).
+    @!%p_negj bra V2_JY_READY;
+    {{
+        .reg .u64 %nj0, %nj1, %nj2, %nj3;
+        sub.cc.u64  %nj0, %p0, %jy0;
+        subc.cc.u64 %nj1, %p1, %jy1;
+        subc.cc.u64 %nj2, %p1, %jy2;
+        subc.u64    %nj3, %p1, %jy3;
+        mov.u64 %jy0, %nj0;
+        mov.u64 %jy1, %nj1;
+        mov.u64 %jy2, %nj2;
+        mov.u64 %jy3, %nj3;
+    }}
+V2_JY_READY:"
+    );
+
+    emit_fe_sub(&mut out, "v22dy", dy, jy, py);
+    emit_fe_mul(&mut out, "v22lam", lam, dy, idx);
+    emit_fe_sqr(&mut out, "v22l2", tt, lam);
+    emit_fe_sub(&mut out, "v22rx1", tt, tt, px);
+    emit_fe_sub(&mut out, "v22rx2", rx, tt, jx);
+    emit_fe_sub(&mut out, "v22pxrx", tt, px, rx);
+    emit_fe_mul(&mut out, "v22ry1", tt, lam, tt);
+    emit_fe_sub(&mut out, "v22ry2", ry, tt, py);
+
+    // History-free 2-cycle avoidance:
+    // - Direct jumps (p_sym=0): undoes iff ry is odd AND (rx0 & eff_mask) == j_idx
+    // - Virtual +/-J (p_sym=1): undoes iff (rx0 & eff_mask) == (j_idx ^ (1 - (ry0 & 1)))
+    let _ = writeln!(
+        out,
+        "    and.b64 %odd_bit, %ry0, 1;
+    cvt.u32.u64 %y_odd32, %odd_bit;
+    setp.ne.u32 %p_odd, %y_odd32, 0;
+    cvt.u32.u64 %rx_j, %rx0;
+    and.b32 %rx_j, %rx_j, %eff_mask;
+
+    @%p_sym bra V2_UNDO_SYM;
+    setp.eq.u32 %p_undo, %rx_j, %j_idx;
+    and.pred %p_undo, %p_undo, %p_odd;
+    bra V2_UNDO_TEST;
+V2_UNDO_SYM:
+    sub.u32 %tmp32, 1, %y_odd32;
+    xor.b32 %target_j, %j_idx, %tmp32;
+    setp.eq.u32 %p_undo, %rx_j, %target_j;
+V2_UNDO_TEST:
+    @!%p_undo bra V2_ACCEPT_STEP;
+
+    add.u32 %ahead, %ahead, 1;
+    and.b32 %ahead, %ahead, %eff_mask;
+    shl.b32 %tmp32, %ahead, 8;
+    or.b32 %meta_val, %herd, %tmp32;
+    st.global.u32 [%ptr4], %meta_val;
+    bra V2_PASS2_NEXT;
+
+V2_ACCEPT_STEP:
+    add.u64 %ptr16, %dist_base, %off16;
+    ld.global.v2.u64 {{%d_lo, %d_hi}}, [%ptr16];
+
+    @%p_negj bra V2_DIST_SUB;
+    add.cc.u64 %d_lo, %d_lo, %jd_lo;
+    addc.u64   %d_hi, %d_hi, %jd_hi;
+    bra V2_DIST_DONE;
+V2_DIST_SUB:
+    sub.cc.u64 %d_lo, %d_lo, %jd_lo;
+    subc.u64   %d_hi, %d_hi, %jd_hi;
+V2_DIST_DONE:
+
+    @!%p_odd bra V2_STORE_STATE;
+    {{
+        .reg .u64 %ny0, %ny1, %ny2, %ny3;
+        sub.cc.u64  %ny0, %p0, %ry0;
+        subc.cc.u64 %ny1, %p1, %ry1;
+        subc.cc.u64 %ny2, %p1, %ry2;
+        subc.u64    %ny3, %p1, %ry3;
+        mov.u64 %ry0, %ny0;
+        mov.u64 %ry1, %ny1;
+        mov.u64 %ry2, %ny2;
+        mov.u64 %ry3, %ny3;
+    }}
+    sub.cc.u64 %d_lo, %zero, %d_lo;
+    subc.u64   %d_hi, %zero, %d_hi;
+    setp.eq.u32 %p_w1, %herd, 1;
+    setp.eq.u32 %p_w2, %herd, 2;
+    selp.u32 %tmp32, 2, %herd, %p_w1;
+    selp.u32 %herd, 1, %tmp32, %p_w2;
+
+V2_STORE_STATE:
+    st.global.u32 [%ptr4], %herd;
+    add.u64 %ptr16, %x_lo_base, %off16;
+    st.global.v2.u64 [%ptr16], {{%rx0, %rx1}};
+    add.u64 %ptr16, %x_hi_base, %off16;
+    st.global.v2.u64 [%ptr16], {{%rx2, %rx3}};
+    add.u64 %ptr16, %y_lo_base, %off16;
+    st.global.v2.u64 [%ptr16], {{%ry0, %ry1}};
+    add.u64 %ptr16, %y_hi_base, %off16;
+    st.global.v2.u64 [%ptr16], {{%ry2, %ry3}};
+    add.u64 %ptr16, %dist_base, %off16;
+    st.global.v2.u64 [%ptr16], {{%d_lo, %d_hi}};
+
+    cvt.u32.u64 %dp_low, %rx0;
+    and.b32 %dp_low, %dp_low, %dp_mask;
+    setp.eq.u32 %p_dp, %dp_low, 0;
+    @!%p_dp bra V2_PASS2_NEXT;
+
+    atom.global.add.u32 %slot, [%cnt_ptr], 1;
+    setp.lt.u32 %p_slot, %slot, %max_dps;
+    @!%p_slot bra V2_PASS2_NEXT;
+
+    setp.eq.u32 %p_w1, %herd, 1;
+    setp.eq.u32 %p_w2, %herd, 2;
+    selp.s32 %wild_sign, 1, 0, %p_w1;
+    selp.s32 %wild_sign, -1, %wild_sign, %p_w2;
+
+    mul.wide.u32 %off64, %slot, 64;
+    add.u64 %dp_ptr, %dp_base, %off64;
+    st.global.v2.u64 [%dp_ptr + 0], {{%rx0, %rx1}};
+    st.global.v2.u64 [%dp_ptr + 16], {{%rx2, %rx3}};
+    st.global.v2.u64 [%dp_ptr + 32], {{%d_lo, %d_hi}};
+    st.global.s32 [%dp_ptr + 48], %wild_sign;
+    st.global.u32 [%dp_ptr + 52], 0;
+
+V2_PASS2_NEXT:
+    add.u32 %rev, %rev, 1;
+    bra V2_PASS2_LOOP;
+
+V2_PASS2_DONE:
+    add.u32 %step, %step, 1;
+    bra V2_STEP_LOOP;
+
+V2_FLUSH_ADDS:
+    {{
+        .reg .u64 %aptr;
+        ld.param.u64 %aptr, [p_adds_out];
+        atom.global.add.u64 %tmp64, [%aptr], %local_adds;
+    }}
+V2_EXIT:
     ret;
 }}"
     );

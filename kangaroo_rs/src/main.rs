@@ -1,3 +1,4 @@
+mod c_bench;
 mod field;
 mod hash160;
 mod kangaroo_common;
@@ -719,6 +720,41 @@ fn main() {
         }
         return;
     }
+    if cmd == "c-bench" {
+        let bits: u32 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(40);
+        let runs: usize = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(100);
+        let out_path = args.get(4).map(PathBuf::from);
+        if let Err(err) = crate::c_bench::run_c_bench_suite(bits, runs, out_path.as_deref()) {
+            eprintln!("ERROR: {err}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    if cmd == "c-ab" {
+        let bits: u32 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(44);
+        let runs: usize = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(250);
+        let out_path = args.get(4).map(PathBuf::from);
+        if let Err(err) = crate::c_bench::run_c_ab_validation(bits, runs, out_path.as_deref()) {
+            eprintln!("ERROR: {err}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    if cmd == "tw-v3-cycle-tune" {
+        if let Err(err) = crate::c_bench::run_tw_v3_cycle_tune() {
+            eprintln!("ERROR: {err}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    if cmd == "glv-2d-bench" {
+        let runs: usize = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(40);
+        if let Err(err) = crate::c_bench::run_glv_2d_bench(runs) {
+            eprintln!("ERROR: {err}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if cmd == "p71-range" {
         if let Err(err) = run_p71_range_command(&args) {
             eprintln!("ERROR: {err}");
@@ -893,6 +929,47 @@ fn main() {
             let bits: u32 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(48);
             let backend = args.get(3).map(String::as_str).unwrap_or("cuda");
             let mode_str = args.get(4).map(String::as_str).unwrap_or("sota");
+            if backend == "cuda" && mode_str == "sota-v2" {
+                let cuda_engine = CudaKangarooEngine::new().unwrap_or_else(|e| {
+                    eprintln!("ERROR: {e}");
+                    std::process::exit(1);
+                });
+                match puzzles.iter().find(|p| p.bits == bits) {
+                    Some(puzzle) => (|| -> Result<(), String> {
+                        let range_start = parse_hex_u128(&puzzle.range_start_hex)?;
+                        let range_end = parse_hex_u128(&puzzle.range_end_hex)?;
+                        let pk_hex = puzzle
+                            .public_key_hex
+                            .as_deref()
+                            .ok_or_else(|| format!("Puzzle #{bits} has no exposed pubkey"))?;
+                        let pubkey = AffinePoint::from_compressed_hex(pk_hex)?;
+                        let m = cuda_engine.solve_sota_configured(
+                            bits,
+                            range_start,
+                            range_end,
+                            pubkey,
+                            &crate::kangaroo_common::SotaSearchConfig::OPTIMIZED_DEFAULT,
+                            0,
+                            None,
+                            None,
+                        )?;
+                        let expected = puzzle.private_key_hex.as_deref().unwrap_or("");
+                        if !expected.is_empty() && !expected.eq_ignore_ascii_case(&m.recovered_key_hex) {
+                            return Err(format!("Mismatch on #{bits}: got {}, expected {expected}", m.recovered_key_hex));
+                        }
+                        println!(
+                            "Puzzle #{bits} BLIND-SOLVED [sota-v2] | key=0x{} | c={:.3} | {} ops in {:.3}s => {:.3} Gops/s",
+                            m.recovered_key_hex,
+                            m.empirical_constant_c,
+                            m.total_ops,
+                            m.elapsed_seconds,
+                            m.ops_per_second / 1e9,
+                        );
+                        Ok(())
+                    })(),
+                    None => Err(format!("Puzzle #{bits} not found")),
+                }
+            } else {
             let mode = match mode_str {
                 "standard" => KangarooMode::Standard2Herd,
                 "three" => KangarooMode::ThreeKangaroo,
@@ -926,6 +1003,7 @@ fn main() {
                     println!("{}", serde_json::to_string_pretty(&entry).unwrap());
                 }),
                 None => Err(format!("Puzzle #{bits} not found")),
+            }
             }
         }
         other => Err(format!(
