@@ -123,6 +123,34 @@ fn i128_to_scalar_mod_n(val: i128) -> [u64; 4] {
     [r0, r1, r2, r3]
 }
 
+const MAX_JUMP_DIST: u64 = 0xFFFF_FFFF_FFFF_0000;
+
+fn mul_div_u128(idx: usize, span: u128, denom: usize) -> u128 {
+    let d = denom.max(1) as u128;
+    let i = idx as u128;
+    i.saturating_mul(span / d)
+        .saturating_add(i.saturating_mul(span % d) / d)
+}
+
+fn next_unused_distance(start: u64, used: &HashSet<u64>) -> u64 {
+    let mut cand = start.clamp(1, MAX_JUMP_DIST);
+    while used.contains(&cand) {
+        if cand < MAX_JUMP_DIST {
+            cand += 1;
+        } else {
+            break;
+        }
+    }
+    if !used.contains(&cand) {
+        return cand;
+    }
+    cand = start.clamp(1, MAX_JUMP_DIST);
+    while cand > 1 && used.contains(&cand) {
+        cand -= 1;
+    }
+    cand
+}
+
 impl JumpTable {
     pub fn build(range_width: u128, num_kangaroos: usize, mode: KangarooMode) -> Self {
         let size = match mode {
@@ -158,13 +186,21 @@ impl JumpTable {
             ^ ((size as u64).wrapping_mul(0x517C_C1B7_2722_0A95))
             ^ seed_salt;
 
+        if size == 0 {
+            return Self {
+                distances: Vec::new(),
+                points: Vec::new(),
+            };
+        }
+        let max_lo = MAX_JUMP_DIST.saturating_sub((size as u64).saturating_mul(4).max(1)).max(1);
         let mut distances = Vec::with_capacity(size);
-        let lo_val = (target_mean * lo_mult).round().max(1.0) as u64;
-        let hi_val = (target_mean * hi_mult)
+        let lo_val = ((target_mean * lo_mult).round().clamp(1.0, max_lo as f64) as u64).min(max_lo);
+        let min_hi = lo_val.saturating_add((size as u64).saturating_mul(4).max(1)).min(MAX_JUMP_DIST);
+        let hi_val = ((target_mean * hi_mult)
             .round()
-            .max((lo_val as f64) + (size as f64) * 4.0)
-            .min((u64::MAX - 256) as f64) as u64;
-        let span = (hi_val - lo_val).max(1);
+            .clamp(min_hi as f64, MAX_JUMP_DIST as f64) as u64)
+            .max(min_hi);
+        let span = hi_val.saturating_sub(lo_val).max(1);
 
         if cfg.distribution == JumpDistribution::SidonFiltered && size <= 512 {
             // Greedy Sidon filter: reject any candidate creating a+b == c+d or a-b == c-d 4-cycle.
@@ -197,11 +233,8 @@ impl JumpTable {
                     break;
                 }
                 if chosen == 0 {
-                    let mut cand = lo_val + (seed % span);
-                    while used.contains(&cand) {
-                        cand = cand.saturating_add(1);
-                    }
-                    chosen = cand;
+                    let start = lo_val.saturating_add(seed % span);
+                    chosen = next_unused_distance(start, &used);
                 }
                 for &prev in &distances {
                     pair_sums.insert((chosen as u128) + (prev as u128));
@@ -223,10 +256,8 @@ impl JumpTable {
             let scale = (target_mean * (size as f64)) / sum_raw;
             let mut used: HashSet<u64> = HashSet::with_capacity(size * 2);
             for raw_w in raw_weights {
-                let mut dist = (raw_w * scale).round().clamp(1.0, (u64::MAX - 256) as f64) as u64;
-                while used.contains(&dist) {
-                    dist = dist.saturating_add(1);
-                }
+                let raw_dist = (raw_w * scale).round().clamp(1.0, MAX_JUMP_DIST as f64) as u64;
+                let dist = next_unused_distance(raw_dist, &used);
                 used.insert(dist);
                 distances.push(dist);
             }
@@ -275,12 +306,12 @@ impl JumpTable {
 
         let mut distances = Vec::with_capacity(size);
         let mut points = Vec::with_capacity(size);
+        let mut used: HashSet<u64> = HashSet::with_capacity(size * 2);
 
         for raw_w in raw_weights {
-            let mut dist = (raw_w * scale).round().clamp(1.0, (u64::MAX - 256) as f64) as u64;
-            while distances.contains(&dist) {
-                dist = dist.saturating_add(1);
-            }
+            let raw_dist = (raw_w * scale).round().clamp(1.0, MAX_JUMP_DIST as f64) as u64;
+            let dist = next_unused_distance(raw_dist, &used);
+            used.insert(dist);
             distances.push(dist);
             points.push(scalar_mul_gen_u128(dist as u128));
         }
@@ -316,8 +347,7 @@ pub struct DpCollisionTable {
 
 impl DpCollisionTable {
     pub fn new(range_start: u128, range_end: u128, target_pubkey: AffinePoint) -> Self {
-        let width = range_end - range_start + 1;
-        let midpoint = range_start + (width / 2);
+        let midpoint = range_start + range_end.saturating_sub(range_start).div_ceil(2);
         Self {
             entries: HashMap::with_capacity(65_536),
             range_start,
@@ -380,11 +410,11 @@ impl DpCollisionTable {
     }
 
     fn offset_to_key(&self, k_offset: i128) -> Option<u128> {
-        let candidate = (self.midpoint as i128).checked_add(k_offset)?;
-        if candidate < 0 {
-            return None;
-        }
-        let k = candidate as u128;
+        let k = if k_offset >= 0 {
+            self.midpoint.checked_add(k_offset as u128)?
+        } else {
+            self.midpoint.checked_sub(k_offset.unsigned_abs())?
+        };
         if k >= self.range_start && k <= self.range_end {
             Some(k)
         } else {
@@ -470,28 +500,35 @@ pub fn build_sota_kangaroos_configured(
 ) -> Vec<InitialKangaroo> {
     use rayon::prelude::*;
 
-    let width = range_end - range_start + 1;
-    let midpoint = range_start + (width / 2);
+    let span_diff = range_end.saturating_sub(range_start);
+    let midpoint = range_start + span_diff.div_ceil(2);
+    let width = span_diff.saturating_add(1);
     let mid_point = scalar_mul_gen_u128(midpoint);
     let q_shifted = target_pubkey.add(&mid_point.neg());
 
     let num_tame = ((num_kangaroos as f64) * cfg.tame_fraction)
         .round()
         .clamp(1.0, (num_kangaroos.saturating_sub(1)).max(1) as f64) as usize;
-    let num_wild = num_kangaroos - num_tame;
+    let num_wild = num_kangaroos.saturating_sub(num_tame);
     let half_width = (width / 2).max(1);
-    let tame_span = (((half_width as f64) * cfg.tame_window_frac).round() as u128).max(1);
+    let tame_span = (((half_width as f64) * cfg.tame_window_frac).round() as u128)
+        .clamp(1, i128::MAX as u128);
     let tame_lo = half_width.saturating_sub(tame_span) / 2;
-    let wild_spread = (((width as f64) * cfg.wild_window_frac).round() as u128).max(16);
+    let wild_spread = (((width as f64) * cfg.wild_window_frac).round() as u128)
+        .clamp(16, i128::MAX as u128);
     let base_seed: u64 = 0xD1B5_4A32_D192_ED03 ^ (range_start as u64) ^ seed_salt;
 
     let tame_dists: Vec<i128> = (0..num_tame)
         .into_par_iter()
         .map(|idx| {
             let s = splitmix64(base_seed.wrapping_add((idx as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)));
-            let stratum = ((idx as u128) * tame_span) / (num_tame.max(1) as u128);
+            let stratum = mul_div_u128(idx, tame_span, num_tame);
             let jitter_span = (tame_span / (num_tame.max(1) as u128)).max(1);
-            (tame_lo + stratum + ((s as u128) % jitter_span)).max(1) as i128
+            let raw = tame_lo
+                .saturating_add(stratum)
+                .saturating_add((s as u128) % jitter_span)
+                .clamp(1, i128::MAX as u128);
+            raw as i128
         })
         .collect();
 
@@ -554,8 +591,9 @@ pub fn build_initial_kangaroos(
     num_kangaroos: usize,
     mode: KangarooMode,
 ) -> Vec<InitialKangaroo> {
-    let width = range_end - range_start + 1;
-    let midpoint = range_start + (width / 2);
+    let span_diff = range_end.saturating_sub(range_start);
+    let midpoint = range_start + span_diff.div_ceil(2);
+    let width = span_diff.saturating_add(1);
     let mid_point = scalar_mul_gen_u128(midpoint);
     let q_shifted = target_pubkey.add(&mid_point.neg());
     let q_shifted_neg = q_shifted.neg();
@@ -567,7 +605,7 @@ pub fn build_initial_kangaroos(
         use rayon::prelude::*;
         let num_tame = num_kangaroos / 2;
         let half_width = (width / 2).max(1);
-        let wild_spread = ((width as f64) * 0.01).max(16.0) as u128;
+        let wild_spread = (((width as f64) * 0.01).max(16.0) as u128).clamp(16, i128::MAX as u128);
         let base_seed: u64 = 0xD1B5_4A32_D192_ED03 ^ (range_start as u64);
 
         return (0..num_kangaroos)
@@ -575,9 +613,11 @@ pub fn build_initial_kangaroos(
             .map(|idx| {
                 let s = splitmix64(base_seed.wrapping_add((idx as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)));
                 if idx < num_tame {
-                    let stratum = (((idx as u128) * half_width) / (num_tame.max(1) as u128)).max(1);
+                    let stratum = mul_div_u128(idx, half_width, num_tame).max(1);
                     let jitter_span = (half_width / (num_tame.max(1) as u128)).max(1);
-                    let d0 = (stratum + ((s as u128) % jitter_span)).max(1) as i128;
+                    let d0 = stratum
+                        .saturating_add((s as u128) % jitter_span)
+                        .clamp(1, i128::MAX as u128) as i128;
                     let pt = scalar_mul_i128(&AffinePoint::GENERATOR, d0);
                     canonicalize_initial(pt, d0, HERD_TAME)
                 } else {
@@ -664,4 +704,35 @@ pub fn splitmix64(mut x: u64) -> u64 {
     z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
     z ^ (z >> 31)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_jump_table_high_bits_terminates_with_unique_distances() {
+        let range_width = 1u128 << 127;
+        let tbl = JumpTable::build_configured(
+            range_width,
+            1_048_576,
+            &SotaSearchConfig::OPTIMIZED_DEFAULT,
+            42,
+        );
+        assert_eq!(tbl.distances.len(), SotaSearchConfig::OPTIMIZED_DEFAULT.stored_jumps);
+        let uniq: HashSet<u64> = tbl.distances.iter().copied().collect();
+        assert_eq!(uniq.len(), tbl.distances.len());
+        assert!(tbl.distances.iter().all(|&d| d >= 1 && d <= MAX_JUMP_DIST));
+    }
+
+    #[test]
+    fn test_offset_to_key_and_mul_div_support_128_bit_ranges() {
+        let start = 1u128 << 127;
+        let end = u128::MAX;
+        let tbl = DpCollisionTable::new(start, end, AffinePoint::GENERATOR);
+        assert_eq!(tbl.offset_to_key(0), Some(tbl.midpoint));
+        assert_eq!(tbl.offset_to_key(1024), Some(tbl.midpoint + 1024));
+        assert_eq!(tbl.offset_to_key(-1024), Some(tbl.midpoint - 1024));
+        assert!(mul_div_u128(999_999, 1u128 << 126, 1_000_000) < (1u128 << 126));
+    }
 }

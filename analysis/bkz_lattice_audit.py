@@ -23,7 +23,8 @@ LOGGER = logging.getLogger("bkz_lattice_audit")
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DATASET_PATH = PROJECT_ROOT / "data" / "puzzles_verified.json"
-DEFAULT_ENGINE_PATH = PROJECT_ROOT / "tools" / "lattice" / "bkz_engine.exe"
+DEFAULT_ENGINE_BINARY_NAME = "bkz_engine.exe" if sys.platform == "win32" else "bkz_engine"
+DEFAULT_ENGINE_PATH = PROJECT_ROOT / "tools" / "lattice" / DEFAULT_ENGINE_BINARY_NAME
 DEFAULT_ENV_PATH = PROJECT_ROOT / ".env"
 REPORT_JSON_PATH = PROJECT_ROOT / "reports" / "bkz_lattice_audit.json"
 REPORT_MD_PATH = PROJECT_ROOT / "reports" / "bkz_lattice_report.md"
@@ -65,6 +66,7 @@ BALANCED_WEIGHT_DECAY_DIVISOR = 8.0
 
 ANOMALY_PVALUE_THRESHOLD = 0.01
 ANOMALY_RATIO_THRESHOLD = 0.50
+ANOMALY_ZSCORE_THRESHOLD = -4.0
 
 
 @dataclass(frozen=True)
@@ -239,7 +241,15 @@ def sample_uniform_keys(bit_widths: list[int], rng: random.Random) -> dict[int, 
 
 
 def _vector_norm(vec: list[int]) -> float:
-    return math.sqrt(sum(x * x for x in vec))
+    norm_sq = sum(x * x for x in vec)
+    if norm_sq <= 0:
+        return 0.0
+    bit_len = norm_sq.bit_length()
+    if bit_len <= 1020:
+        return math.sqrt(norm_sq)
+    # Shift by an even number of bits so arbitrary-precision norms never overflow double.
+    shift = ((bit_len - 1020 + 1) // 2) * 2
+    return math.ldexp(math.sqrt(norm_sq >> shift), shift // 2)
 
 
 def extract_nontrivial_shortest(
@@ -267,9 +277,17 @@ def describe_relation_vector(
     bit_widths: list[int],
     weight_fn: Callable[[int], int] | None = None,
 ) -> dict[str, Any]:
+    if not vec:
+        return {
+            "norm": float("inf"),
+            "support_size": 0,
+            "residual": 0,
+            "exact_zero_relation": False,
+            "terms_preview": [],
+        }
     terms = []
     for i, bits in enumerate(bit_widths):
-        if vec[i] != 0:
+        if i < len(vec) and vec[i] != 0:
             w = weight_fn(bits) if weight_fn is not None else 1
             terms.append({"bits": bits, "weighted_coord": vec[i], "coeff": vec[i] // w})
     residual = vec[len(bit_widths)] if len(vec) > len(bit_widths) else 0
@@ -338,6 +356,10 @@ async def run_engine(
                 len(basis),
             )
             raise RuntimeError(f"Lattice engine timeout (dim={len(basis)}, mode={mode})") from exc
+        except asyncio.CancelledError:
+            proc.kill()
+            await proc.wait()
+            raise
 
         if proc.returncode != 0:
             err_msg = stderr_bytes.decode("utf-8", errors="replace").strip()
@@ -356,27 +378,30 @@ async def run_engine(
             LOGGER.error("Failed parsing JSON output from lattice engine: %s", exc)
             raise
 
+        def _safe_float(val: Any) -> float:
+            return float("nan") if val is None else float(val)
+
         return EngineResult(
             mode=str(parsed["mode"]),
             beta=int(parsed["beta"]),
             dim=int(parsed["dim"]),
             cols=int(parsed["cols"]),
             precision_backend=str(parsed["precision_backend"]),
-            elapsed_ms=float(parsed["elapsed_ms"]),
+            elapsed_ms=_safe_float(parsed["elapsed_ms"]),
             lll_swaps=int(parsed["lll_swaps"]),
             bkz_tours=int(parsed["bkz_tours"]),
             bkz_insertions=int(parsed["bkz_insertions"]),
             enum_nodes=int(parsed["enum_nodes"]),
-            b0_norm=float(parsed["b0_norm"]),
-            b0_log2_norm=float(parsed["b0_log2_norm"]),
-            shortest_norm=float(parsed["shortest_norm"]),
-            shortest_log2_norm=float(parsed["shortest_log2_norm"]),
+            b0_norm=_safe_float(parsed["b0_norm"]),
+            b0_log2_norm=_safe_float(parsed["b0_log2_norm"]),
+            shortest_norm=_safe_float(parsed["shortest_norm"]),
+            shortest_log2_norm=_safe_float(parsed["shortest_log2_norm"]),
             shortest_row_index=int(parsed["shortest_row_index"]),
-            log_det=float(parsed["log_det"]),
-            det_root_d=float(parsed["det_root_d"]),
-            gaussian_heuristic=float(parsed["gaussian_heuristic"]),
-            gh_ratio=float(parsed["gh_ratio"]),
-            root_hermite_factor=float(parsed["root_hermite_factor"]),
+            log_det=_safe_float(parsed["log_det"]),
+            det_root_d=_safe_float(parsed["det_root_d"]),
+            gaussian_heuristic=_safe_float(parsed["gaussian_heuristic"]),
+            gh_ratio=_safe_float(parsed["gh_ratio"]),
+            root_hermite_factor=_safe_float(parsed["root_hermite_factor"]),
             verified_unimodular=bool(parsed["verified_unimodular"]),
             basis=parsed.get("basis", []),
         )
@@ -396,6 +421,10 @@ def summarize_calibration(observed: float, null_samples: list[float]) -> dict[st
     empirical_pvalue = (count_le + 1) / (len(null_samples) + 1)
     ratio_to_null_mean = observed / null_mean if null_mean > 0 else float("nan")
     z_score = (observed - null_mean) / null_std if null_std > 0 else 0.0
+    is_tail_extreme = (
+        empirical_pvalue < ANOMALY_PVALUE_THRESHOLD
+        or (count_le == 0 and z_score <= ANOMALY_ZSCORE_THRESHOLD)
+    )
     return {
         "observed": observed,
         "null_trials": len(null_samples),
@@ -406,9 +435,7 @@ def summarize_calibration(observed: float, null_samples: list[float]) -> dict[st
         "ratio_to_null_mean": ratio_to_null_mean,
         "z_score": z_score,
         "empirical_pvalue": empirical_pvalue,
-        "anomalous": bool(
-            empirical_pvalue < ANOMALY_PVALUE_THRESHOLD and ratio_to_null_mean < ANOMALY_RATIO_THRESHOLD
-        ),
+        "anomalous": bool(is_tail_extreme and ratio_to_null_mean < ANOMALY_RATIO_THRESHOLD),
     }
 
 
@@ -696,7 +723,7 @@ def render_markdown_report(audit: dict[str, Any]) -> str:
         "## Engine & Verification Metadata",
         "",
         f"- **Engine**: `{meta['engine_type']}` (`{meta['engine_path']}`)",
-        "- **Implementation**: Native C++17 (`g++ 16.2.0 -O3 -march=native -fopenmp -static -lquadmath`), exact arbitrary-precision base-$2^{32}$ `BigInt` basis & Gram matrix, adaptive 640-bit stack-allocated `FloatMP` $\\to$ 113-bit `__float128` lazy Cholesky GSO, exact Schnorr–Euchner depth-first SVP enumeration with high-precision projected-norm acceptance & Euclidean unimodular insertion.",
+        "- **Implementation**: Native C++17 (`g++ 16.2.0 -O3 -march=native -static -lquadmath`), exact arbitrary-precision base-$2^{32}$ `BigInt` basis & Gram matrix, adaptive 1280-bit stack-allocated `FloatMP` $\\to$ 113-bit `__float128` lazy Cholesky GSO, exact Schnorr–Euchner depth-first SVP enumeration with high-precision projected-norm acceptance & Euclidean unimodular insertion.",
         f"- **fpylll in system Python**: `{meta['fpylll_available']}` (PyPI ships Linux/macOS wheels only; WinLibs MinGW64 lacks GMP/MPFR headers; native standalone Windows C++17 binary used).",
         f"- **Dataset**: `{meta['dataset_path']}` ({meta['verified_key_count']} verified keys: `#1..#70` + `#75..#130` 5-step).",
         "- **Formal Unimodularity Certificate**: Every observed puzzle lattice and every validation benchmark verified $U \\cdot B_0 = B_{\\text{red}}$, $U \\cdot V = I_d$ ($|\\det(U)| = 1$), and $G = B B^T$ in exact `BigInt` arithmetic (`verified_unimodular = true`).",
@@ -870,7 +897,7 @@ async def run_full_audit() -> dict[str, Any]:
     bits_d60 = list(range(CONTIGUOUS_60_START, CONTIGUOUS_END + 1))
     bits_d82 = sorted(keys_by_bits.keys())
 
-    if len(bits_d40) != 40 or len(bits_d60) != 60 or len(bits_d82) != 82:
+    if len(bits_d40) != 40 or len(bits_d60) != 60 or len(bits_d82) < 82:
         raise ValueError(
             f"Unexpected key counts: d40={len(bits_d40)}, d60={len(bits_d60)}, d82={len(bits_d82)}"
         )

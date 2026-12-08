@@ -118,8 +118,9 @@ def audit_sequence_dependence(records: list[dict[str, Any]]) -> dict[str, Any]:
     runs_z = (runs - expected_runs) / math.sqrt(var_runs) if var_runs > 0 else 0.0
     runs_p = float(2.0 * stats.norm.sf(abs(runs_z)))
 
-    # Spectral Fisher g-test on periodogram of centered series
-    fft_power = np.abs(np.fft.rfft(centered)[1:]) ** 2
+    # Spectral Fisher g-test on periodogram of centered series (exclude DC and even-N Nyquist bin)
+    nyquist_stop = (n - 1) // 2 + 1
+    fft_power = np.abs(np.fft.rfft(centered)[1:nyquist_stop]) ** 2
     fisher_g = float(np.max(fft_power) / np.sum(fft_power)) if np.sum(fft_power) > 0 else 0.0
     freq_count = len(fft_power)
     # Approximate Fisher g upper-tail p-value (exact first term Bonferroni bound)

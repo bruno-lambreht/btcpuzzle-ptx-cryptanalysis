@@ -12,12 +12,12 @@
 
 namespace lattice {
 
-// Stack-allocated 640-bit normalized binary floating-point number (~192 decimal digits).
-// Used for exact-grade Cholesky GSO on high-bit (130-bit to 300-bit+) lattice bases
-// where 113-bit __float128 would suffer catastrophic cancellation.
+// Stack-allocated 1280-bit normalized binary floating-point number (~385 decimal digits).
+// Handles Coppersmith m=2/d=25 high-cancellation bases (>760 bits dynamic range) where
+// both 113-bit __float128 and 640-bit mantissas suffer catastrophic cancellation.
 class FloatMP {
 public:
-    static constexpr int LIMBS = 10;
+    static constexpr int LIMBS = 20;
     static constexpr int BITS = LIMBS * 64;
 
     uint64_t m[LIMBS]{};
@@ -142,6 +142,18 @@ public:
         return neg ? -top : top;
     }
 
+    double log2_val() const {
+        if (zero || neg) {
+            return -std::numeric_limits<double>::infinity();
+        }
+        return std::log2(static_cast<double>(m[LIMBS - 1])) + static_cast<double>(exp - 64);
+    }
+
+    double ln_val() const {
+        constexpr double LN2 = 0.693147180559945309417232121458176568;
+        return log2_val() * LN2;
+    }
+
     static int cmp_abs(const FloatMP& a, const FloatMP& b) {
         if (a.zero && b.zero) {
             return 0;
@@ -206,6 +218,15 @@ public:
         uint64_t lo_shifted[LIMBS]{};
         int w_shift = static_cast<int>(shift / 64);
         int b_shift = static_cast<int>(shift % 64);
+        // Retain 1 guard bit below bit 0 so opposite-sign cancellation obeys Sterbenz's lemma exactly.
+        uint64_t guard = 0ULL;
+        if (shift > 0 && shift <= BITS) {
+            int g_w = static_cast<int>((shift - 1) / 64);
+            int g_b = static_cast<int>((shift - 1) % 64);
+            if (g_w < LIMBS) {
+                guard = (lo.m[g_w] >> g_b) & 1ULL;
+            }
+        }
         if (w_shift < LIMBS) {
             for (int i = 0; i < LIMBS - w_shift; ++i) {
                 uint64_t cur = lo.m[i + w_shift];
@@ -241,8 +262,8 @@ public:
             return out;
         }
 
-        // Subtract magnitudes: hi >= lo.
-        unsigned __int128 borrow = 0;
+        // Subtract magnitudes with guard bit: (hi * 2) - (lo_shifted * 2 + guard).
+        unsigned __int128 borrow = guard;
         for (int i = 0; i < LIMBS; ++i) {
             unsigned __int128 sub = static_cast<unsigned __int128>(lo_shifted[i]) + borrow;
             if (hi.m[i] >= sub) {
@@ -254,16 +275,21 @@ public:
                 borrow = 1;
             }
         }
-        out.normalize();
+        out.normalize_with_guard(guard);
         return out;
     }
 
-    void normalize() {
+    void normalize_with_guard(uint64_t guard_bit) {
         int top_limb = LIMBS - 1;
         while (top_limb >= 0 && m[top_limb] == 0ULL) {
             --top_limb;
         }
         if (top_limb < 0) {
+            if (guard_bit != 0ULL) {
+                m[LIMBS - 1] = 1ULL << 63;
+                exp -= BITS;
+                return;
+            }
             zero = true;
             neg = false;
             exp = 0;
@@ -289,8 +315,14 @@ public:
             }
             m[0] <<= bit_shift;
         }
+        if (guard_bit != 0ULL) {
+            int g_pos = total_shift - 1;
+            m[g_pos / 64] |= (1ULL << (g_pos % 64));
+        }
         exp -= total_shift;
     }
+
+    void normalize() { normalize_with_guard(0ULL); }
 
     friend FloatMP operator+(const FloatMP& a, const FloatMP& b) { return add_signed(a, b); }
     friend FloatMP operator-(const FloatMP& a, const FloatMP& b) { return add_signed(a, -b); }
@@ -381,8 +413,8 @@ public:
         b_norm.exp = 0;
         FloatMP r = FloatMP::from_double(1.0 / b_norm.to_double());
         const FloatMP two = FloatMP::from_int64(2);
-        // 4 Newton-Raphson iterations expand precision: 53 -> 106 -> 212 -> 424 -> 848 bits.
-        for (int iter = 0; iter < 4; ++iter) {
+        // 5 Newton-Raphson iterations expand precision: 53 -> 106 -> 212 -> 424 -> 848 -> 1696 bits (> 1280).
+        for (int iter = 0; iter < 5; ++iter) {
             r = r * (two - b_norm * r);
         }
         r.exp -= b.exp;
@@ -445,16 +477,17 @@ struct FloatTraits<__float128> {
     static constexpr const char* NAME = "float128";
     static __float128 zero() { return static_cast<__float128>(0.0); }
     static __float128 from_double(double x) { return static_cast<__float128>(x); }
+    static __float128 from_int64(int64_t x) { return static_cast<__float128>(x); }
     static __float128 from_bigint(const BigInt& x) { return x.to_float128(); }
     static __float128 abs_val(__float128 x) { return fabsq(x); }
     static __float128 inv(__float128 x) { return static_cast<__float128>(1.0) / x; }
     static double to_double(__float128 x) { return static_cast<double>(x); }
     static __float128 to_float128(__float128 x) { return x; }
     static BigInt round_to_bigint(__float128 x) { return BigInt::from_float128_round(x); }
-    static bool is_positive(__float128 x) { return x > static_cast<__float128>(0.0); }
-    // Trigger escalation to 640-bit FloatMP if >73 bits cancelled out of 113-bit mantissa.
+    static bool is_positive(__float128 x) { return finiteq(x) && x > static_cast<__float128>(0.0); }
+    // Escalate to 1280-bit FloatMP on non-finite values or >73 bits cancelled out of 113-bit mantissa.
     static bool has_cancellation(__float128 b_norm_sq, __float128 g_diag) {
-        if (b_norm_sq <= static_cast<__float128>(0.0)) {
+        if (!finiteq(b_norm_sq) || !finiteq(g_diag) || b_norm_sq <= static_cast<__float128>(0.0)) {
             return true;
         }
         return b_norm_sq < g_diag * static_cast<__float128>(1e-21);
@@ -463,9 +496,11 @@ struct FloatTraits<__float128> {
 
 template <>
 struct FloatTraits<FloatMP> {
-    static constexpr const char* NAME = "float640";
+    static constexpr const char* NAME = "float1280";
+    static constexpr int64_t MAX_SAFE_CANCEL_BITS = FloatMP::BITS - 80;
     static FloatMP zero() { return FloatMP::make_zero(); }
     static FloatMP from_double(double x) { return FloatMP::from_double(x); }
+    static FloatMP from_int64(int64_t x) { return FloatMP::from_int64(x); }
     static FloatMP from_bigint(const BigInt& x) { return FloatMP::from_bigint(x); }
     static FloatMP abs_val(const FloatMP& x) { return x.abs_val(); }
     static FloatMP inv(const FloatMP& x) { return FloatMP::reciprocal(x); }
@@ -473,8 +508,14 @@ struct FloatTraits<FloatMP> {
     static __float128 to_float128(const FloatMP& x) { return x.to_float128(); }
     static BigInt round_to_bigint(const FloatMP& x) { return x.round_to_bigint(); }
     static bool is_positive(const FloatMP& x) { return !x.zero && !x.neg; }
-    static bool has_cancellation(const FloatMP& b_norm_sq, const FloatMP& /*g_diag*/) {
-        return b_norm_sq.zero || b_norm_sq.neg;
+    static bool has_cancellation(const FloatMP& b_norm_sq, const FloatMP& g_diag) {
+        if (b_norm_sq.zero || b_norm_sq.neg) {
+            return true;
+        }
+        if (!g_diag.zero && (g_diag.exp - b_norm_sq.exp) > MAX_SAFE_CANCEL_BITS) {
+            return true;
+        }
+        return false;
     }
 };
 

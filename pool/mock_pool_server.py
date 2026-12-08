@@ -21,16 +21,17 @@ from typing import Any
 
 import httpx
 
-from analysis.secp256k1_verify import private_key_to_compressed_pubkey_and_address
+from analysis.secp256k1_verify import (
+    base58check_encode,
+    private_key_to_compressed_pubkey_and_address,
+)
 from pool.pool_client import (
     DEFAULT_ENGINE_BINARY,
-    DEFAULT_LEDGER_PATH,
     PoolConfig,
     compute_btcpuzzle_hashed_proof_key,
     run_worker_loop,
 )
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 LOGGER = logging.getLogger(__name__)
 
 TEST_TARGET_KEY = 0xDC2A04
@@ -39,12 +40,37 @@ TEST_POW_KEYS = (0x812345, 0xFEDCBA)
 TEST_RANGE_START_HEX = "800000"
 TEST_RANGE_END_HEX = "ffffff"
 MOCK_BASE_URL = "https://mock-pool.invalid/api"
+MAINNET_WIF_PREFIX = b"\x80"
+WIF_COMPRESSED_SUFFIX = b"\x01"
 
 
-async def _verify_provider(provider: str, expected_proofs: dict[str, str], tmpdir: Path) -> None:
+def _compressed_wif(key_int: int) -> str:
+    return base58check_encode(
+        MAINNET_WIF_PREFIX + key_int.to_bytes(32, "big") + WIF_COMPRESSED_SUFFIX
+    )
+
+
+async def _verify_provider(
+    provider: str,
+    expected_proofs: dict[str, str],
+    tmpdir: Path,
+    *,
+    submit_on_target_hit: bool = True,
+) -> None:
     submissions: list[dict[str, Any]] = []
+    captured_requests: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
+        raw_req = json.dumps(
+            {
+                "method": request.method,
+                "url": str(request.url),
+                "headers": dict(request.headers),
+                "body": request.content.decode("utf-8", errors="replace"),
+            }
+        )
+        captured_requests.append(raw_req)
+
         if provider == "generic_rest":
             if request.method == "GET" and request.url.path.endswith("/v1/work"):
                 return httpx.Response(
@@ -96,7 +122,7 @@ async def _verify_provider(provider: str, expected_proofs: dict[str, str], tmpdi
                 return httpx.Response(200 if ok else 400, json={"isSuccess": ok})
         return httpx.Response(404, json={"error": f"Unhandled {request.method} {request.url}"})
 
-    found_out = tmpdir / f"found_{provider}.txt"
+    found_out = tmpdir / f"found_{provider}_{int(submit_on_target_hit)}.txt"
     cfg = PoolConfig(
         provider=provider,
         api_base_url=MOCK_BASE_URL,
@@ -105,33 +131,85 @@ async def _verify_provider(provider: str, expected_proofs: dict[str, str], tmpdi
         puzzle_bits=24,
         timeout_seconds=30.0,
         user_agent="BTCPuzzlePTXTest/1.0",
-        ledger_path=DEFAULT_LEDGER_PATH,
+        ledger_path=tmpdir / f"ledger_{provider}.json",
         engine_binary=DEFAULT_ENGINE_BINARY,
         found_key_path=found_out,
         local_chunk_bits=23,
+        expected_target_address=TEST_TARGET_ADDR,
+        submit_on_target_hit=submit_on_target_hit,
     )
     transport = httpx.MockTransport(handler)
     rc = await run_worker_loop(cfg, max_ranges=1, transport=transport)
     if rc != 0:
         raise RuntimeError(f"Worker loop failed for provider={provider} (rc={rc})")
-    if len(submissions) != 1:
-        raise RuntimeError(f"Expected 1 HTTP submission for {provider}, got {len(submissions)}")
 
-    raw_http = json.dumps(submissions[0]).lower()
-    if f"{TEST_TARGET_KEY:x}" in raw_http:
-        raise RuntimeError(f"SECURITY VIOLATION ({provider}): real target key leaked in HTTP payload!")
-    if submissions[0].get("proof_keys") != expected_proofs:
+    expected_subs = 1 if submit_on_target_hit else 0
+    if len(submissions) != expected_subs:
+        raise RuntimeError(
+            f"Expected {expected_subs} HTTP submission(s) for {provider}, got {len(submissions)}"
+        )
+
+    all_wire_lower = "\n".join(captured_requests).lower()
+    target_wif_lower = _compressed_wif(TEST_TARGET_KEY).lower()
+    if f"{TEST_TARGET_KEY:x}" in all_wire_lower or target_wif_lower in all_wire_lower:
+        raise RuntimeError(
+            f"SECURITY VIOLATION ({provider}): real target key or WIF leaked in outbound HTTP!"
+        )
+    if "target_found_locally" in all_wire_lower:
+        raise RuntimeError(
+            f"SECURITY VIOLATION ({provider}): target_found_locally signal leaked in outbound HTTP!"
+        )
+    if submit_on_target_hit and submissions[0].get("proof_keys") != expected_proofs:
         raise RuntimeError(f"PoW mismatch ({provider}): {submissions[0].get('proof_keys')}")
 
     saved = found_out.read_text(encoding="utf-8")
     if f"{TEST_TARGET_KEY:064x}" not in saved or "MARA Slipstream" not in saved:
         raise RuntimeError(f"Local key persistence check failed for {provider}")
 
+    gkeys = float(submissions[0]["gkeys_per_second"]) if submissions else 0.0
     LOGGER.info(
-        "PASSED provider=%-14s | proofs=2/2 verified | real_key_leaked_http=False | local_key_saved=True | %.3f Gkeys/s",
+        "PASSED provider=%-14s (submit=%s) | real_key_leaked_http=False | local_key_saved=True | %.3f Gkeys/s",
         provider,
-        float(submissions[0]["gkeys_per_second"]),
+        submit_on_target_hit,
+        gkeys,
     )
+
+
+async def _verify_spoofed_target_rejected(tmpdir: Path) -> None:
+    def spoof_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "assignment_id": "spoof-attempt",
+                "range_start_hex": TEST_RANGE_START_HEX,
+                "range_end_hex": TEST_RANGE_END_HEX,
+                "target_address": "1BgGZ9tcN4rm9KBzDn7KprQz87SZ26SAMH",
+                "proof_addresses": [TEST_TARGET_ADDR],
+            },
+        )
+
+    cfg = PoolConfig(
+        provider="generic_rest",
+        api_base_url=MOCK_BASE_URL,
+        user_token="test-token-128",
+        worker_name="rtx4070-spoof-test",
+        puzzle_bits=24,
+        timeout_seconds=30.0,
+        user_agent="BTCPuzzlePTXTest/1.0",
+        ledger_path=tmpdir / "spoof_ledger.json",
+        engine_binary=DEFAULT_ENGINE_BINARY,
+        found_key_path=tmpdir / "spoof_found.txt",
+        local_chunk_bits=23,
+        expected_target_address=TEST_TARGET_ADDR,
+    )
+    try:
+        await run_worker_loop(cfg, max_ranges=1, transport=httpx.MockTransport(spoof_handler))
+    except ValueError as exc:
+        if "Security violation" not in str(exc):
+            raise
+        LOGGER.info("PASSED target-address spoofing defense (%s)", exc)
+        return
+    raise RuntimeError("SECURITY FAILURE: spoofed assignment placing target in proof_addresses was NOT rejected!")
 
 
 async def run_integration_test() -> int:
@@ -141,13 +219,20 @@ async def run_integration_test() -> int:
     try:
         with tempfile.TemporaryDirectory() as tmpdir_str:
             tmpdir = Path(tmpdir_str)
-            await _verify_provider("generic_rest", expected_proofs, tmpdir)
-            await _verify_provider("btcpuzzle_info", expected_proofs, tmpdir)
+            await _verify_spoofed_target_rejected(tmpdir)
+            await _verify_provider("generic_rest", expected_proofs, tmpdir, submit_on_target_hit=False)
+            await _verify_provider("generic_rest", expected_proofs, tmpdir, submit_on_target_hit=True)
+            await _verify_provider("btcpuzzle_info", expected_proofs, tmpdir, submit_on_target_hit=True)
         return 0
     except Exception as exc:
         LOGGER.error("E2E integration test FAILED: %s", exc)
         return 1
 
 
+def main() -> int:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
+    return asyncio.run(run_integration_test())
+
+
 if __name__ == "__main__":
-    sys.exit(asyncio.run(run_integration_test()))
+    sys.exit(main())

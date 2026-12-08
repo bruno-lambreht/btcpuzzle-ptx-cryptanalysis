@@ -180,12 +180,18 @@ async def query_pari_version(gp_binary: Path) -> str:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
+    except OSError as exc:
+        LOGGER.error("Failed to spawn PARI/GP binary %s: %s", gp_binary, exc)
+        raise
+    try:
         stdout_bytes, stderr_bytes = await asyncio.wait_for(
             proc.communicate(),
             timeout=GP_VERSION_TIMEOUT_SECONDS,
         )
-    except (OSError, asyncio.TimeoutError) as exc:
-        LOGGER.error("Failed to query PARI/GP version from %s: %s", gp_binary, exc)
+    except (asyncio.TimeoutError, asyncio.CancelledError) as exc:
+        proc.kill()
+        await proc.wait()
+        LOGGER.error("PARI/GP --version interrupted/timed out for %s: %s", gp_binary, exc)
         raise
 
     stdout_text = stdout_bytes.decode("utf-8", errors="replace").strip()
@@ -241,15 +247,22 @@ async def run_pari_semaev_subprocess(
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
+    except OSError as exc:
+        LOGGER.error("Failed to spawn PARI/GP binary %s: %s", gp_binary, exc)
+        raise
+    try:
         stdout_bytes, stderr_bytes = await asyncio.wait_for(
             proc.communicate(input=gp_stdin.encode("utf-8")),
             timeout=timeout_seconds,
         )
     except asyncio.TimeoutError as exc:
+        proc.kill()
+        await proc.wait()
         LOGGER.error("PARI/GP subprocess timed out after %.1fs", timeout_seconds)
         raise RuntimeError(f"PARI/GP timed out after {timeout_seconds:.1f}s") from exc
-    except OSError as exc:
-        LOGGER.error("Failed to spawn PARI/GP binary %s: %s", gp_binary, exc)
+    except asyncio.CancelledError:
+        proc.kill()
+        await proc.wait()
         raise
 
     stdout_text = stdout_bytes.decode("utf-8", errors="replace")
@@ -641,6 +654,8 @@ def _toy_curve_add(
     ax, ay = pt_a
     bx, by = pt_b
     if ax == bx:
+        if (ay + by) % prime == 0:
+            raise ValueError("Point addition produced point at infinity in _toy_curve_add")
         slope = (3 * ax * ax * pow(2 * ay, -1, prime)) % prime
     else:
         slope = ((by - ay) * pow(bx - ax, -1, prime)) % prime
@@ -1034,7 +1049,9 @@ def run_sympy_groebner_benchmarks(s4_expr: sp.Expr, s4_sym_expr: sp.Expr) -> dic
             "hom_d_reg": dreg_w3_sym,
             "hom_basis_size": hom_sz_w3_sym,
             "hom_max_degree": hom_max_w3_sym,
-            "projective_bezout_defect_at_infinity": (dreg_w3_sym is None and qdim_w3_sym < 64),
+            "projective_bezout_defect_at_infinity": (
+                dreg_w3_sym is None and qdim_w3_sym is not None and qdim_w3_sym < 64
+            ),
             "groebner_wall_ms": round(dt_w3_sym, 3),
         }
     )

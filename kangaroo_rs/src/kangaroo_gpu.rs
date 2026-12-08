@@ -150,11 +150,22 @@ impl GpuKangarooEngine {
         mode: KangarooMode,
         dp_bits_override: Option<u32>,
     ) -> Result<SolveMetrics, String> {
+        if mode == KangarooMode::SotaEquivalence {
+            return Err(
+                "SotaEquivalence mode is not supported by the wgpu WGSL backend (use 'cuda' or 'cpu', or run wgpu with 'three'/'standard')".to_string(),
+            );
+        }
+        if range_end < range_start {
+            return Err("Invalid range: range_end < range_start".to_string());
+        }
         let (num_threads, batch_per_thread, steps_per_dispatch, auto_dp_bits) =
             choose_gpu_launch_geometry(bits);
         let num_kangaroos = (num_threads * batch_per_thread) as usize;
-        let range_width = range_end - range_start + 1;
+        let range_width = range_end.saturating_sub(range_start).saturating_add(1);
         let dp_bits = dp_bits_override.unwrap_or(auto_dp_bits);
+        if dp_bits == 0 || dp_bits > 32 {
+            return Err(format!("Invalid GPU dp_bits={dp_bits} (expected 1..=32)"));
+        }
         let dp_mask: u32 = ((1u64 << dp_bits) - 1) as u32;
 
         let jump_table = JumpTable::build(range_width, num_kangaroos, mode);
@@ -282,7 +293,7 @@ impl GpuKangarooEngine {
 
             total_ops += ops_per_dispatch;
 
-            let count_bytes = read_staging_buffer_bytes(&self.device, &counter_staging_buf).await?;
+            let count_bytes = read_staging_buffer_bytes(&self.device, &counter_staging_buf, 4).await?;
             let raw_count = u32::from_le_bytes(count_bytes[0..4].try_into().unwrap());
             let dp_count = raw_count.min(MAX_DP_RECORDS_PER_DISPATCH);
             if dp_count == 0 {
@@ -294,8 +305,9 @@ impl GpuKangarooEngine {
             copy_encoder.copy_buffer_to_buffer(&dp_out_buf, 0, &dp_staging_buf, 0, copy_size);
             self.queue.submit(Some(copy_encoder.finish()));
 
-            let dp_bytes = read_staging_buffer_bytes(&self.device, &dp_staging_buf).await?;
-            let records: &[GpuDpRecord] = bytemuck::cast_slice(&dp_bytes[..copy_size as usize]);
+            let dp_bytes =
+                read_staging_buffer_bytes(&self.device, &dp_staging_buf, copy_size).await?;
+            let records: &[GpuDpRecord] = bytemuck::cast_slice(&dp_bytes);
 
             for rec in records {
                 let obs = DpObservation {
@@ -449,7 +461,7 @@ impl GpuKangarooEngine {
         self.device.poll(wgpu::Maintain::Wait);
         let elapsed = started.elapsed().as_secs_f64();
         let total_ops = (num_kangaroos as u64) * (steps_per_dispatch as u64) * (dispatches as u64);
-        Ok((self.adapter_name.clone(), total_ops, elapsed, (total_ops as f64) / elapsed))
+        Ok((self.adapter_name.clone(), total_ops, elapsed, (total_ops as f64) / elapsed.max(1e-9)))
     }
 }
 
@@ -496,8 +508,9 @@ fn choose_gpu_launch_geometry(bits: u32) -> (u32, u32, u32, u32) {
 async fn read_staging_buffer_bytes(
     device: &wgpu::Device,
     staging: &wgpu::Buffer,
+    len_bytes: u64,
 ) -> Result<Vec<u8>, String> {
-    let slice = staging.slice(..);
+    let slice = staging.slice(..len_bytes);
     let (tx, rx) = std::sync::mpsc::channel();
     slice.map_async(wgpu::MapMode::Read, move |res| {
         let _ = tx.send(res);

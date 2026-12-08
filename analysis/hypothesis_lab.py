@@ -41,10 +41,6 @@ from analysis.semaev_groebner_140_160 import (
     resolve_pari_gp_binary,
 )
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(message)s",
-)
 LOGGER = logging.getLogger("hypothesis_lab")
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -118,6 +114,9 @@ def ec_mul(
     k = scalar
     if k == 0:
         return None
+    if k < 0:
+        pt = (pt[0], (-pt[1]) % mod_p)
+        k = -k
     acc: tuple[int, int] | None = None
     addend: tuple[int, int] | None = pt
     while k > 0:
@@ -137,9 +136,11 @@ def linear_regression(xs: list[float], ys: list[float]) -> dict[str, float]:
     sxx = sum((x - mean_x) ** 2 for x in xs)
     sxy = sum((x - mean_x) * (y - mean_y) for x, y in zip(xs, ys))
     syy = sum((y - mean_y) ** 2 for y in ys)
-    slope = sxy / sxx if sxx > 0 else 0.0
+    if sxx <= 0.0:
+        return {"slope": 0.0, "intercept": round(mean_y, 5), "r_squared": 0.0}
+    slope = sxy / sxx
     intercept = mean_y - slope * mean_x
-    r2 = (sxy * sxy) / (sxx * syy) if (sxx > 0 and syy > 0) else 1.0
+    r2 = (sxy * sxy) / (sxx * syy) if syy > 0.0 else 1.0
     return {
         "slope": round(slope, 5),
         "intercept": round(intercept, 5),
@@ -171,12 +172,19 @@ async def run_pari_curves_and_exp_a(gp_binary: Path) -> tuple[dict[int, ToyCurve
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
+    except OSError as exc:
+        LOGGER.error("PARI/GP hypothesis lab spawn failed: %s", exc)
+        raise
+
+    try:
         stdout_b, stderr_b = await asyncio.wait_for(
             proc.communicate(stdin_payload.encode("utf-8")),
             timeout=GP_TIMEOUT_SECONDS,
         )
-    except (OSError, asyncio.TimeoutError) as exc:
-        LOGGER.error("PARI/GP hypothesis lab execution failed: %s", exc)
+    except (asyncio.TimeoutError, asyncio.CancelledError) as exc:
+        proc.kill()
+        await proc.wait()
+        LOGGER.error("PARI/GP hypothesis lab execution interrupted/timed out: %s", exc)
         raise
 
     elapsed_sec = time.perf_counter() - t0
@@ -188,6 +196,8 @@ async def run_pari_curves_and_exp_a(gp_binary: Path) -> tuple[dict[int, ToyCurve
 
     curves: dict[int, ToyCurve] = {}
     exp_a_rows: list[dict[str, Any]] = []
+    raw_pvals_x: list[float] = []
+    raw_pvals_int: list[float] = []
 
     for raw_line in stdout_text.splitlines():
         line = raw_line.strip()
@@ -220,20 +230,23 @@ async def run_pari_curves_and_exp_a(gp_binary: Path) -> tuple[dict[int, ToyCurve
             row_ms = int(parts[13])
 
             # Exact theoretical hit probability per S3(x1, X, xQ) evaluation:
-            # Since P1 and Q lie on E(F_p), S3(x1, X, xQ) = 0 yields 2 roots x(Q+P1), x(Q-P1),
-            # each landing in an F-sized x-coordinate subset of (n-1)/2 total x's with prob 2F/(n-1).
+            # Each unordered pair (P_i, P_j) with x(Q +/- P_i) == x(P_j) is visited twice in the scan,
+            # so counting unordered pairs (hits // 2) out of total_evals avoids 2x pair-doubling variance bias.
             root_trials = max(1, 2 * total_evals)
             p_single_root = min(1.0, (2.0 * fb_size) / max(1, n - 1))
             expected_hits = root_trials * p_single_root
+            unordered_trials = max(1, total_evals)
             binom_p_int = float(
-                binomtest(int_hits, root_trials, p_single_root, alternative="two-sided").pvalue
+                binomtest(int_hits // 2, unordered_trials, p_single_root, alternative="two-sided").pvalue
             )
             binom_p_x = float(
-                binomtest(x_hits, root_trials, p_single_root, alternative="two-sided").pvalue
+                binomtest(x_hits // 2, unordered_trials, p_single_root, alternative="two-sided").pvalue
             )
-            int_hit_rate = int_hits / max(1, total_evals)
-            implied_evals_per_hit = (1.0 / int_hit_rate) if int_hits > 0 else ((n - 1) / (4.0 * fb_size))
-            # Total work = FB build (F) + evaluations per hit (~n/(4F))
+            raw_pvals_int.append(max(1e-300, binom_p_int))
+            raw_pvals_x.append(max(1e-300, binom_p_x))
+            # Use empirical small-x FB hit rate (non-zero across all rows) so regression is purely empirical.
+            x_hit_rate = x_hits / max(1, total_evals)
+            implied_evals_per_hit = (1.0 / x_hit_rate) if x_hits > 0 else ((n - 1) / (4.0 * fb_size))
             empirical_cost = fb_size + implied_evals_per_hit
 
             exp_a_rows.append(
@@ -265,10 +278,8 @@ async def run_pari_curves_and_exp_a(gp_binary: Path) -> tuple[dict[int, ToyCurve
         raise RuntimeError(f"PARI/GP returned incomplete output ({len(curves)} curves, {len(exp_a_rows)} rows)")
 
     planted_pass = all(r["planted_recovered"] == r["planted_total"] for r in exp_a_rows)
-    pvals_x = [max(1e-15, r["binom_pvalue_small_x_fb"]) for r in exp_a_rows]
-    _, fisher_p_x = combine_pvalues(pvals_x, method="fisher")
-    pvals_int = [max(1e-15, r["binom_pvalue_interval_fb"]) for r in exp_a_rows]
-    _, fisher_p_int = combine_pvalues(pvals_int, method="fisher")
+    _, fisher_p_x = combine_pvalues(raw_pvals_x, method="fisher")
+    _, fisher_p_int = combine_pvalues(raw_pvals_int, method="fisher")
     fit = linear_regression(
         [float(r["bits"]) for r in exp_a_rows],
         [float(r["log2_ops_per_rel"]) for r in exp_a_rows],
@@ -315,17 +326,26 @@ async def run_pari_curves_and_exp_a(gp_binary: Path) -> tuple[dict[int, ToyCurve
 # Experiment B: GLV Endomorphism Lattice Relations & HNP Boundary (BKZ-20)
 # ---------------------------------------------------------------------------
 
+def _exact_round_div(numer: int, denom: int) -> int:
+    if denom < 0:
+        numer, denom = -numer, -denom
+    if numer >= 0:
+        return (2 * numer + denom) // (2 * denom)
+    return -((2 * (-numer) + denom) // (2 * denom))
+
+
 def _babai_glv_decompose(k: int, n: int, lam: int, v1: tuple[int, int], v2: tuple[int, int]) -> tuple[int, int]:
     """Decomposes k = k1 + k2 * lam (mod n) via Babai rounding on the BKZ-reduced 2D GLV basis."""
     det = v1[0] * v2[1] - v1[1] * v2[0]
     if det == 0:
         return (k, 0)
-    # Solve c1 * v1 + c2 * v2 = (k, 0) in Q, then round c1, c2 to nearest integers.
-    b1 = round((k * v2[1]) / det)
-    b2 = round((-k * v1[1]) / det)
+    # Solve c1 * v1 + c2 * v2 = (k, 0) in Q using exact integer rounding (no 53-bit float truncation).
+    b1 = _exact_round_div(k * v2[1], det)
+    b2 = _exact_round_div(-k * v1[1], det)
     k1 = k - b1 * v1[0] - b2 * v2[0]
     k2 = -(b1 * v1[1] + b2 * v2[1])
-    assert (k1 + k2 * lam) % n == k % n
+    if (k1 + k2 * lam) % n != k % n:
+        raise RuntimeError(f"Babai GLV decomposition invariant failed for k={k}")
     return (k1, k2)
 
 
@@ -374,6 +394,8 @@ async def run_exp_b_endomorphism_lattices(
     rng = random.Random(20260714)
     sem = asyncio.Semaphore(EXP_B_CONCURRENCY)
     rows: list[dict[str, Any]] = []
+    raw_mw_full_p: list[float] = []
+    raw_mw_half_p: list[float] = []
 
     for bits in EXP_B_BITS:
         curve = curves[bits]
@@ -512,6 +534,8 @@ async def run_exp_b_endomorphism_lattices(
             if _extract_k_from_hnp_basis(res_z.basis, n, k_secret):
                 hnp_zero_leak_ok += 1
 
+        raw_mw_full_p.append(max(1e-300, mw_full_p))
+        raw_mw_half_p.append(max(1e-300, mw_half_p))
         rows.append(
             {
                 "bits": bits,
@@ -540,14 +564,8 @@ async def run_exp_b_endomorphism_lattices(
     planted_cvp_all = all(r["planted_2d_cvp_recovered"] == r["planted_2d_cvp_total"] for r in rows)
     planted_hnp_all = all(r["hnp_planted_recovered"] == r["hnp_planted_total"] for r in rows)
     zero_leak_total = sum(r["hnp_zero_leak_recovered"] for r in rows)
-    _, fisher_full_p = combine_pvalues(
-        [max(1e-15, r["mw_pvalue_full_vs_rand"]) for r in rows],
-        method="fisher",
-    )
-    _, fisher_half_p = combine_pvalues(
-        [max(1e-15, r["mw_pvalue_half_vs_rand"]) for r in rows],
-        method="fisher",
-    )
+    _, fisher_full_p = combine_pvalues(raw_mw_full_p, method="fisher")
+    _, fisher_half_p = combine_pvalues(raw_mw_half_p, method="fisher")
     verdict = (
         "FALSIFIED_ZERO_LEAK_BARRIER"
         if (planted_cvp_all and planted_hnp_all and zero_leak_total == 0 and fisher_full_p > 0.05)
@@ -589,12 +607,6 @@ async def run_exp_b_endomorphism_lattices(
 # Experiment C: Multi-Target Amortized Shared-Tame Precomputation (gmpy2)
 # ---------------------------------------------------------------------------
 
-def _canon_neg_map(pt: tuple[int, int], mod_p: int) -> tuple[tuple[int, int], bool]:
-    x, y = pt
-    if y & 1:
-        return ((x, mod_p - y), True)
-    return (pt, False)
-
 
 def _run_shared_tame_batch(
     curve: ToyCurve,
@@ -616,7 +628,8 @@ def _run_shared_tame_batch(
     # Generate M blind targets strictly inside [lo, hi]
     secret_keys = [rng.randint(lo, hi) for _ in range(target_count)]
     targets = [ec_mul(g, k, p) for k in secret_keys]
-    assert all(pt is not None for pt in targets)
+    if any(pt is None for pt in targets):
+        raise RuntimeError(f"Generated infinity target on curve bits={curve.bits}")
 
     dp_bits = max(1, (curve.bits // 2) - 5)
     dp_mask = (1 << dp_bits) - 1
@@ -639,6 +652,20 @@ def _run_shared_tame_batch(
             used_dists.add(cand)
             jump_dists.append(cand)
     jump_pts = [ec_mul(g, d, p) for d in jump_dists]
+    if any(jp is None for jp in jump_pts):
+        raise RuntimeError("Jump table contains point at infinity")
+
+    def _safe_step(cur_pt: tuple[int, int]) -> tuple[tuple[int, int], int]:
+        j = cur_pt[0] & jump_mask
+        for shift in range(jump_count):
+            idx_j = (j + shift) & jump_mask
+            jp = jump_pts[idx_j]
+            if jp is None:
+                continue
+            nxt = ec_add(cur_pt, jp, p)
+            if nxt is not None:
+                return nxt, jump_dists[idx_j]
+        raise RuntimeError("Every jump landed on point at infinity")
 
     # Phase 1: Build shared Tame DP table tiling [lo, hi] with K_tame evenly spaced Tame kangaroos
     t0 = time.perf_counter()
@@ -650,22 +677,13 @@ def _run_shared_tame_batch(
         # Start each Tame kangaroo at the left edge of its tile; last tile extends ~0.4*tile past hi.
         start_d = lo + int((ti * width) / k_tame)
         pt = ec_mul(g, start_d, p)
-        assert pt is not None
+        if pt is None:
+            raise RuntimeError(f"Tame start_d={start_d} mapped to infinity")
         dist = start_d
         extra_tail = steps_per_tame if ti == k_tame - 1 else 0
         for _ in range(steps_per_tame + extra_tail):
-            j = pt[0] & jump_mask
-            jp = jump_pts[j]
-            assert jp is not None
-            nxt = ec_add(pt, jp, p)
-            if nxt is None:
-                j = (j + 1) & jump_mask
-                jp = jump_pts[j]
-                assert jp is not None
-                nxt = ec_add(pt, jp, p)
-                assert nxt is not None
-            pt = nxt
-            dist += jump_dists[j]
+            pt, step_d = _safe_step(pt)
+            dist += step_d
             tame_ops += 1
             if (pt[0] & dp_mask) == 0:
                 tame_dps[pt[0]] = dist
@@ -674,34 +692,30 @@ def _run_shared_tame_batch(
     wild_ops = 0
     solved_count = 0
     max_wild_per_target = max(256, int(6.0 * (width / max(1, tame_ops)) + 16 * (1 << dp_bits)))
+    max_tame_extensions = 8
 
     for idx, q_pt in enumerate(targets):
-        assert q_pt is not None
+        if q_pt is None:
+            raise RuntimeError(f"Target #{idx} is infinity")
         recovered_k: int | None = None
         attempt = 0
+        extensions = 0
         while recovered_k is None:
-            # First attempt starts at Q; rare overshoot retries add a small negative/positive offset
+            # First attempt starts at Q; rare overshoot retries add a small positive offset
             if attempt == 0:
                 offset = 0
                 pt = q_pt
             else:
-                offset = rng.randint(1, max(2, mean_jump * 2))
-                pt = ec_add(q_pt, ec_mul(g, offset, p), p)  # type: ignore[assignment]
-                assert pt is not None
+                pt = None
+                offset = 0
+                while pt is None:
+                    offset = rng.randint(1, max(2, mean_jump * 2))
+                    off_pt = ec_mul(g, offset, p)
+                    pt = ec_add(q_pt, off_pt, p)
             dist = offset
             for _ in range(max_wild_per_target):
-                j = pt[0] & jump_mask
-                jp = jump_pts[j]
-                assert jp is not None
-                nxt = ec_add(pt, jp, p)
-                if nxt is None:
-                    j = (j + 1) & jump_mask
-                    jp = jump_pts[j]
-                    assert jp is not None
-                    nxt = ec_add(pt, jp, p)
-                    assert nxt is not None
-                pt = nxt
-                dist += jump_dists[j]
+                pt, step_d = _safe_step(pt)
+                dist += step_d
                 wild_ops += 1
                 if (pt[0] & dp_mask) == 0 and pt[0] in tame_dps:
                     t_dist = tame_dps[pt[0]]
@@ -711,17 +725,20 @@ def _run_shared_tame_batch(
                         break
             attempt += 1
             if attempt > 64:
-                # If a target started very close to hi and walked past the rightmost Tame tail, extend Tame once.
-                ext_d = hi + 1
+                extensions += 1
+                if extensions > max_tame_extensions:
+                    raise RuntimeError(f"Exp C exceeded {max_tame_extensions} Tame extensions on b={curve.bits}")
+                # Start from a valid non-zero scalar mod n (hi + 1 == n wraps to infinity on prime curves!).
+                ext_d = ((hi + extensions) % n) or 1
                 ext_pt = ec_mul(g, ext_d, p)
-                assert ext_pt is not None
+                if ext_pt is None:
+                    ext_d = hi
+                    ext_pt = ec_mul(g, ext_d, p)
+                if ext_pt is None:
+                    raise RuntimeError(f"Tame extension start ext_d={ext_d} mapped to infinity")
                 for _ in range(steps_per_tame):
-                    j = ext_pt[0] & jump_mask
-                    jp = jump_pts[j]
-                    assert jp is not None
-                    ext_pt = ec_add(ext_pt, jp, p)  # type: ignore[assignment]
-                    assert ext_pt is not None
-                    ext_d += jump_dists[j]
+                    ext_pt, step_d = _safe_step(ext_pt)
+                    ext_d += step_d
                     tame_ops += 1
                     if (ext_pt[0] & dp_mask) == 0:
                         tame_dps[ext_pt[0]] = ext_d
@@ -757,6 +774,8 @@ def run_exp_c_multitarget(curves: dict[int, ToyCurve]) -> dict[str, Any]:
     t0 = time.perf_counter()
     rng = random.Random(EXP_C_SEED)
     rows: list[dict[str, Any]] = []
+    raw_mw_full_p: list[float] = []
+    raw_mw_half_p: list[float] = []
 
     for bits in EXP_C_BITS:
         curve = curves[bits]
@@ -840,7 +859,7 @@ def run_exp_c_multitarget(curves: dict[int, ToyCurve]) -> dict[str, Any]:
         else "INCONCLUSIVE"
     )
     return {
-        "name": "Experiment C: Multi-Target Amortized Precomputation (Shared-Tame P ~ -P)",
+        "name": "Experiment C: Multi-Target Amortized Precomputation (Shared-Tame Positive-Drift)",
         "elapsed_seconds": round(elapsed_sec, 3),
         "all_blind_targets_recovered": all_solved,
         "scaling_fit_bits_at_m16": fit_bits,
@@ -1000,6 +1019,10 @@ async def async_main() -> int:
 
 
 def main() -> int:
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s [%(levelname)s] %(message)s",
+    )
     return asyncio.run(async_main())
 
 

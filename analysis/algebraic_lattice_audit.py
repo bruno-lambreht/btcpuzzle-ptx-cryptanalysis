@@ -112,7 +112,7 @@ def audit_linear_relations_lll(records: list[dict[str, Any]]) -> dict[str, Any]:
     scale_factor = 1 << scale_bits
     window_bits = list(range(59, 71))
     scaled_u = [
-        round(((by_bits[b] - (1 << (b - 1))) / float(1 << (b - 1))) * scale_factor)
+        ((by_bits[b] - (1 << (b - 1))) * scale_factor + (1 << (b - 2))) // (1 << (b - 1))
         for b in window_bits
     ]
     dim_rel = len(scaled_u)

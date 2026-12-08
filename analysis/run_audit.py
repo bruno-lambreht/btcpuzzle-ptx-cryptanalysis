@@ -23,7 +23,7 @@ from analysis.stats_audit import (
     audit_uniformity,
 )
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
+ANOMALY_ALPHA = 0.01
 LOGGER = logging.getLogger(__name__)
 
 
@@ -65,20 +65,36 @@ def render_markdown_report(audit: dict[str, Any]) -> str:
     msb_d = b["msb_offset_min_detail"]
     lsb_d = b["lsb_offset_min_detail"]
 
+    alg = audit["algebraic_and_primes"]
+    prime_pvals = [float(v["pvalue"]) for v in alg["small_prime_divisibility"].values()]
+    prime_bonferroni = ANOMALY_ALPHA / max(len(prime_pvals), 1)
     any_anomaly = any(
         [
             not u["verdict_uniform"],
+            float(u["chi2_deciles_pvalue"]) < ANOMALY_ALPHA,
+            float(u["chi2_quartiles_pvalue"]) < ANOMALY_ALPHA,
             c["distinguishable"],
+            float(s["ljung_box_pvalue"]) < ANOMALY_ALPHA,
+            float(s["runs_pvalue"]) < ANOMALY_ALPHA,
+            float(s["spectral_fisher_p_upper"]) < ANOMALY_ALPHA,
+            float(b["monobit_pvalue"]) < ANOMALY_ALPHA,
+            float(b["transitions_pvalue"]) < ANOMALY_ALPHA,
+            float(b["hamming_chi2_pvalue"]) < ANOMALY_ALPHA,
+            float(b["cross_puzzle_lsb_pvalue"]) < ANOMALY_ALPHA,
+            float(b["cross_puzzle_shift1_pvalue"]) < ANOMALY_ALPHA,
             b["msb_offset_bonferroni_significant"],
             b["lsb_offset_bonferroni_significant"],
             l_rel["anomalous_short_relation"],
             l_five["anomalous_short_relation"],
+            int(alg["naive_sha256_index_matches"]) > 0,
+            any(p < prime_bonferroni for p in prime_pvals),
         ]
     )
+    verified_priv = audit["dataset_summary"]["verified_private_keys"]
     verdict_line = (
         "- **Alerta:** pelo menos um teste estatístico ou de reticulado apontou anomalia — investigar detalhes acima."
         if any_anomaly
-        else "- **Nenhum viés estatístico, correlação de bits, máscara compartilhada ou relação linear/modular (LLL calibrado) foi encontrado** nas 82 chaves resolvidas."
+        else f"- **Nenhum viés estatístico, correlação de bits, máscara compartilhada ou relação linear/modular (LLL calibrado) foi encontrado** nas {verified_priv} chaves resolvidas."
     )
 
     lines = [
@@ -154,6 +170,7 @@ def render_markdown_report(audit: dict[str, Any]) -> str:
 
 
 def main() -> int:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
     try:
         records = load_verified_dataset(VERIFIED_DATASET_PATH)
         audit_results: dict[str, Any] = {
@@ -180,7 +197,7 @@ def main() -> int:
         print(markdown)
         return 0
     except Exception as exc:
-        LOGGER.error("Cryptanalysis audit failed: %s", exc)
+        LOGGER.exception("Cryptanalysis audit failed: %s", exc)
         return 1
 
 

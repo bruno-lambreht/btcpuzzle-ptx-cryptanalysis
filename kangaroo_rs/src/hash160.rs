@@ -286,7 +286,7 @@ fn base58_decode_check(addr: &str) -> Result<Vec<u8>, String> {
         }
     }
 
-    while bytes.last() == Some(&0) && bytes.len() > 1 {
+    while bytes.last() == Some(&0) {
         bytes.pop();
     }
     let mut decoded = vec![0u8; leading_ones];
@@ -357,5 +357,7 @@ mod tests {
         let h71 = decode_p2pkh_address("1PWo3JeB9jrGwfHDNpdGK54CRas7fsVzXU").unwrap();
         assert_eq!(encode_p2pkh_address(&h71), "1PWo3JeB9jrGwfHDNpdGK54CRas7fsVzXU");
         assert!(private_key_to_compressed_wif(1).starts_with("KwDi"));
+        // All-'1' Base58Check input must not inject an extra trailing zero byte
+        assert!(decode_p2pkh_address("1111111111111111111111111").is_err());
     }
 }

@@ -88,6 +88,9 @@ pub struct V2ThroughputRow {
 }
 
 fn summarize_samples(vals: &[f64]) -> (f64, f64, f64, f64, f64) {
+    if vals.is_empty() {
+        return (0.0, 0.0, 0.0, 0.0, 0.0);
+    }
     let n = vals.len() as f64;
     let mean = vals.iter().sum::<f64>() / n;
     let var = vals.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / (n - 1.0).max(1.0);
@@ -96,7 +99,8 @@ fn summarize_samples(vals: &[f64]) -> (f64, f64, f64, f64, f64) {
     let mut sorted = vals.to_vec();
     sorted.sort_by(|a, b| a.total_cmp(b));
     let median = sorted[sorted.len() / 2];
-    let p95 = sorted[((sorted.len() as f64) * 0.95).floor() as usize % sorted.len()];
+    let p95_idx = (((sorted.len() as f64) * 0.95).floor() as usize).min(sorted.len() - 1);
+    let p95 = sorted[p95_idx];
     (mean, std, se, median, p95)
 }
 
@@ -150,6 +154,12 @@ fn generate_paired_targets(bits: u32, runs: usize) -> Vec<(u128, AffinePoint)> {
 }
 
 pub fn run_c_bench_suite(bits: u32, runs: usize, out_json: Option<&Path>) -> Result<CBenchReport, String> {
+    if runs == 0 {
+        return Err("c-bench requires runs >= 1".to_string());
+    }
+    if !(2..=127).contains(&bits) {
+        return Err(format!("c-bench bits={bits} must be in 2..=127"));
+    }
     let engine = CudaKangarooEngine::new()?;
     let range_start = 1u128 << (bits - 1);
     let range_end = (1u128 << bits) - 1;
@@ -494,6 +504,12 @@ pub fn run_c_bench_suite(bits: u32, runs: usize, out_json: Option<&Path>) -> Res
 /// High-power paired A/B validation (`R >= 250`) comparing legacy stateful m=128 vs winning
 /// `v2_sidon_sym512_s015` (history-free look-ahead + Sidon + Virtual 2x +/-J 512 jumps in 20 KB smem).
 pub fn run_c_ab_validation(bits: u32, runs: usize, out_json: Option<&Path>) -> Result<(), String> {
+    if runs == 0 {
+        return Err("c-ab requires runs >= 1".to_string());
+    }
+    if !(2..=127).contains(&bits) {
+        return Err(format!("c-ab bits={bits} must be in 2..=127"));
+    }
     let engine = CudaKangarooEngine::new()?;
     let range_start = 1u128 << (bits - 1);
     let range_end = (1u128 << bits) - 1;
@@ -753,6 +769,9 @@ fn glv_2d_to_point(k1: i64, k2: i64) -> AffinePoint {
 
 /// Real secp256k1 2D-norm GLV 6-fold vs 2-fold equivalence benchmark on `|k1|, |k2| <= B`.
 pub fn run_glv_2d_bench(runs: usize) -> Result<(), String> {
+    if runs == 0 {
+        return Err("glv-2d-bench requires runs >= 1".to_string());
+    }
     // Sanity check: phi(G) == lambda * G on real secp256k1!
     let phi_g = AffinePoint {
         x: AffinePoint::GENERATOR.x.mul(&SECP256K1_BETA),
@@ -800,23 +819,35 @@ pub fn run_glv_2d_bench(runs: usize) -> Result<(), String> {
         let mut dp_table: HashMap<[u64; 4], (bool, u8, bool, (i64, i64))> = HashMap::with_capacity(2048);
 
         let init_herd = |is_wild: bool, idx: usize| {
-            let s = splitmix64((run_idx as u64) * 1009 + (idx as u64) * 37 + if is_wild { 7 } else { 1 });
-            let d1 = ((s % (b_bound as u64)) as i64) - (b_bound / 2);
-            let s2 = splitmix64(s);
-            let d2 = ((s2 % (b_bound as u64)) as i64) - (b_bound / 2);
-            let base = if is_wild {
-                q_pt.add(&glv_2d_to_point(d1, d2))
-            } else {
-                glv_2d_to_point(d1, d2)
-            };
-            if use_6fold {
-                let (cp, pow, neg) = canon_glv_6fold(&base);
-                (cp, pow, neg, glv_apply_orb((d1, d2), pow, neg), 0usize, 0u32)
-            } else {
+            let mut attempt: u64 = 0;
+            loop {
+                let s = splitmix64(
+                    (run_idx as u64)
+                        .wrapping_mul(1009)
+                        .wrapping_add((idx as u64).wrapping_mul(37))
+                        .wrapping_add(attempt.wrapping_mul(131))
+                        .wrapping_add(if is_wild { 7 } else { 1 }),
+                );
+                let d1 = ((s % (b_bound as u64)) as i64) - (b_bound / 2);
+                let s2 = splitmix64(s);
+                let d2 = ((s2 % (b_bound as u64)) as i64) - (b_bound / 2);
+                let base = if is_wild {
+                    q_pt.add(&glv_2d_to_point(d1, d2))
+                } else {
+                    glv_2d_to_point(d1, d2)
+                };
+                if base.infinity {
+                    attempt = attempt.wrapping_add(1);
+                    continue;
+                }
+                if use_6fold {
+                    let (cp, pow, neg) = canon_glv_6fold(&base);
+                    return (cp, pow, neg, glv_apply_orb((d1, d2), pow, neg), 0usize, 0u32);
+                }
                 let neg = base.y.is_odd();
                 let cp = if neg { base.neg() } else { base };
                 let d_adj = if neg { (-d1, -d2) } else { (d1, d2) };
-                (cp, 0u8, neg, d_adj, 0usize, 0u32)
+                return (cp, 0u8, neg, d_adj, 0usize, 0u32);
             }
         };
 

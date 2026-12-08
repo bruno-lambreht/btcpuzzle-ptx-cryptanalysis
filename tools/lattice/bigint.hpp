@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <limits>
@@ -415,7 +416,9 @@ public:
             return static_cast<__float128>(0.0);
         }
         const size_t n = limbs.size();
-        const size_t take = std::min<size_t>(n, 4);
+        // Take up to 5 32-bit limbs so the top 113 significand bits are always preserved
+        // even when the most significant limb only has 1 bit set.
+        const size_t take = std::min<size_t>(n, 5);
         __float128 val = static_cast<__float128>(0.0);
         const __float128 scale = static_cast<__float128>(4294967296.0);
         for (size_t i = 0; i < take; ++i) {
@@ -427,9 +430,25 @@ public:
         return neg ? -val : val;
     }
 
+    double approx_log2() const {
+        if (limbs.empty()) {
+            return -std::numeric_limits<double>::infinity();
+        }
+        const size_t n = limbs.size();
+        const size_t take = std::min<size_t>(n, 3);
+        double top = 0.0;
+        for (size_t i = 0; i < take; ++i) {
+            top = top * 4294967296.0 + static_cast<double>(limbs[n - 1 - i]);
+        }
+        return std::log2(top) + static_cast<double>((n - take) * 32);
+    }
+
     double to_double() const { return static_cast<double>(to_float128()); }
 
     static BigInt from_float128_round(__float128 x) {
+        if (!finiteq(x)) {
+            throw std::runtime_error("Non-finite __float128 passed to BigInt::from_float128_round");
+        }
         if (x == static_cast<__float128>(0.0)) {
             return BigInt();
         }
@@ -447,6 +466,10 @@ public:
         }
         int exp2 = 0;
         __float128 frac = frexpq(mag, &exp2);
+        constexpr int MAX_CONVERTIBLE_EXP = 65536;
+        if (exp2 > MAX_CONVERTIBLE_EXP) {
+            throw std::runtime_error("Exponent overflow in BigInt::from_float128_round");
+        }
         // Extract up to 113 significant bits and place them at bit position exp2 - 113.
         constexpr int MANT_BITS = 113;
         __float128 scaled = ldexpq(frac, MANT_BITS);

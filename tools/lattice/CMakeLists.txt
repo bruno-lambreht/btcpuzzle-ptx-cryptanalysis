@@ -6,6 +6,6 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 add_executable(bkz_engine main.cpp)
-target_compile_options(bkz_engine PRIVATE -O3 -march=native -fopenmp -Wall -Wextra)
-target_link_options(bkz_engine PRIVATE -fopenmp -static)
+target_compile_options(bkz_engine PRIVATE -O3 -march=native -Wall -Wextra)
+target_link_options(bkz_engine PRIVATE -static)
 target_link_libraries(bkz_engine PRIVATE quadmath)

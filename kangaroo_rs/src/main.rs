@@ -305,10 +305,13 @@ fn run_p71_range_command(args: &[String]) -> Result<(), String> {
     let mut idx = 5usize;
     while idx < args.len() {
         if args[idx] == "--device" || args[idx] == "--devices" {
-            device_spec = args.get(idx + 1).map(String::as_str);
+            let val = args
+                .get(idx + 1)
+                .ok_or_else(|| format!("Missing value for {}", args[idx]))?;
+            device_spec = Some(val.as_str());
             idx += 2;
         } else {
-            idx += 1;
+            return Err(format!("Unknown p71-range argument '{}'", args[idx]));
         }
     }
     let device_ids = parse_device_ids(device_spec)?;
@@ -333,24 +336,29 @@ fn run_p71_range_command(args: &[String]) -> Result<(), String> {
     let started = std::time::Instant::now();
     let total_span = range_end
         .checked_sub(range_start)
-        .ok_or_else(|| "Invalid range: end < start".to_string())?
-        + 1;
+        .and_then(|d| d.checked_add(1))
+        .ok_or_else(|| "Invalid range: end < start or u128 span overflow".to_string())?;
     let n_gpus = device_ids.len() as u128;
-    let per_gpu = (total_span + n_gpus - 1) / n_gpus;
+    let per_gpu = total_span.div_ceil(n_gpus);
 
     let mut gpu_results: Vec<Result<(String, Vec<(usize, u128)>, u64), String>> = Vec::new();
     std::thread::scope(|s| {
         let mut handles = Vec::with_capacity(device_ids.len());
         for (slot, &dev_id) in device_ids.iter().enumerate() {
-            let sub_start = range_start + (slot as u128) * per_gpu;
+            let Some(offset) = (slot as u128).checked_mul(per_gpu) else {
+                continue;
+            };
+            let Some(sub_start) = range_start.checked_add(offset) else {
+                continue;
+            };
             if sub_start > range_end {
                 continue;
             }
-            let sub_end = (sub_start + per_gpu - 1).min(range_end);
+            let sub_end = sub_start.saturating_add(per_gpu - 1).min(range_end);
             let hashes_ref = &target_hashes;
             handles.push(s.spawn(move || -> Result<(String, Vec<(usize, u128)>, u64), String> {
                 let engine = P71CudaEngine::for_device(dev_id, None)?;
-                let blocks = ((engine.sm_count.max(1) as u32) * 5).max(DEFAULT_P71_BLOCKS);
+                let blocks = ((engine.sm_count.max(1) as u32) * 5).max(1);
                 let (hits, checked, _elapsed) = engine.scan_contiguous_multi_target(
                     hashes_ref,
                     sub_start,
@@ -433,17 +441,19 @@ fn run_tw_v3_capacity_command(args: &[String]) -> Result<(), String> {
     let mut idx = 2usize;
     while idx < args.len() {
         if args[idx] == "--device" {
-            if let Some(raw) = args.get(idx + 1) {
-                device_id = raw.parse().map_err(|e| format!("Invalid --device '{raw}': {e}"))?;
-            }
+            let raw = args
+                .get(idx + 1)
+                .ok_or_else(|| "Missing value for --device".to_string())?;
+            device_id = raw.parse().map_err(|e| format!("Invalid --device '{raw}': {e}"))?;
             idx += 2;
         } else if args[idx] == "--max-kangaroos" {
-            if let Some(raw) = args.get(idx + 1) {
-                max_k = raw.parse().map_err(|e| format!("Invalid --max-kangaroos '{raw}': {e}"))?;
-            }
+            let raw = args
+                .get(idx + 1)
+                .ok_or_else(|| "Missing value for --max-kangaroos".to_string())?;
+            max_k = raw.parse().map_err(|e| format!("Invalid --max-kangaroos '{raw}': {e}"))?;
             idx += 2;
         } else {
-            idx += 1;
+            return Err(format!("Unknown tw-v3-capacity argument '{}'", args[idx]));
         }
     }
     let engine = TwV3CudaEngine::for_device(device_id)?;
@@ -507,12 +517,13 @@ fn run_tw_v3_serve_command(args: &[String]) -> Result<(), String> {
     let mut idx = 5usize;
     while idx < args.len() {
         if args[idx] == "--device" {
-            if let Some(raw) = args.get(idx + 1) {
-                device_id = raw.parse().map_err(|e| format!("Invalid --device '{raw}': {e}"))?;
-            }
+            let raw = args
+                .get(idx + 1)
+                .ok_or_else(|| "Missing value for --device".to_string())?;
+            device_id = raw.parse().map_err(|e| format!("Invalid --device '{raw}': {e}"))?;
             idx += 2;
         } else {
-            idx += 1;
+            return Err(format!("Unknown tw-v3-serve argument '{}'", args[idx]));
         }
     }
 
@@ -531,8 +542,19 @@ fn run_tw_v3_serve_command(args: &[String]) -> Result<(), String> {
 
     let engine = TwV3CudaEngine::for_device(device_id)?;
     let cap = job_json.kangaroos.min(params_json.max_kangaroos_per_job);
+    let min_gpu_kangaroos = TW_V3_CUDA_BLOCK_SIZE as u64;
+    if cap < min_gpu_kangaroos {
+        return Err(format!(
+            "Job kangaroo cap ({cap}) is below minimum single-block CUDA geometry ({min_gpu_kangaroos})"
+        ));
+    }
     let (blocks, batch) = engine.recommended_geometry(cap);
     let num_kangaroos = (blocks as usize) * (TW_V3_CUDA_BLOCK_SIZE as usize) * (batch as usize);
+    if (num_kangaroos as u64) > cap {
+        return Err(format!(
+            "Selected geometry ({num_kangaroos} kangaroos) exceeds server cap ({cap})"
+        ));
+    }
 
     let loaded_ck = load_checkpoint(&checkpoint_path).filter(|c| {
         c.job_id == job_json.job_id
@@ -603,8 +625,7 @@ fn run_tw_v3_serve_command(args: &[String]) -> Result<(), String> {
                     pending_reseed.dedup();
                     let fresh = seed_fresh_kangaroos(&base, pending_reseed.len(), params.start_bits);
                     let updates: Vec<(usize, _)> = pending_reseed.into_iter().zip(fresh).collect();
-                    reseeded_count = updates.len();
-                    session.write_kangaroos(&updates)?;
+                    reseeded_count = session.write_kangaroos(&updates)?;
                 }
                 let elapsed = t0.elapsed().as_secs_f64();
                 let msg = serde_json::json!({
@@ -624,8 +645,7 @@ fn run_tw_v3_serve_command(args: &[String]) -> Result<(), String> {
                 indices.dedup();
                 let fresh = seed_fresh_kangaroos(&base, indices.len(), params.start_bits);
                 let updates: Vec<(usize, _)> = indices.into_iter().zip(fresh).collect();
-                let cnt = updates.len();
-                session.write_kangaroos(&updates)?;
+                let cnt = session.write_kangaroos(&updates)?;
                 let msg = serde_json::json!({ "event": "reseeded", "count": cnt });
                 writeln!(out, "{msg}").map_err(|e| format!("stdout write error: {e}"))?;
                 out.flush().map_err(|e| format!("stdout flush error: {e}"))?;
@@ -928,7 +948,8 @@ fn main() {
         "solve" => {
             let bits: u32 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(48);
             let backend = args.get(3).map(String::as_str).unwrap_or("cuda");
-            let mode_str = args.get(4).map(String::as_str).unwrap_or("sota");
+            let default_mode = if backend == "gpu" { "three" } else { "sota" };
+            let mode_str = args.get(4).map(String::as_str).unwrap_or(default_mode);
             if backend == "cuda" && mode_str == "sota-v2" {
                 let cuda_engine = CudaKangarooEngine::new().unwrap_or_else(|e| {
                     eprintln!("ERROR: {e}");

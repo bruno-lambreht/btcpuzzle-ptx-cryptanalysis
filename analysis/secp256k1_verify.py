@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 import struct
 from typing import Optional
 
@@ -13,6 +14,9 @@ SECP256K1_GEN_Y = 0x483ADA7726A3C4655DA4FBFC0E1108A8FD17B448A68554199C47D08FFB10
 COMPRESSED_EVEN_PREFIX = 0x02
 COMPRESSED_ODD_PREFIX = 0x03
 COMPRESSED_PUBKEY_BYTES = 33
+UNCOMPRESSED_PUBKEY_BYTES = 65
+COMPRESSED_PUBKEY_HEX_LEN = COMPRESSED_PUBKEY_BYTES * 2
+COMPRESSED_HEX_RE = re.compile(r"^[0-9a-fA-F]{66}$")
 MAINNET_P2PKH_VERSION = b"\x00"
 BASE58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 BASE58_RADIX = 58
@@ -153,15 +157,18 @@ def serialize_compressed_pubkey(point: Point) -> bytes:
     if point is None:
         raise ValueError("Cannot serialize point at infinity")
     x_coord, y_coord = point
+    if not (0 <= x_coord < SECP256K1_PRIME and 0 <= y_coord < SECP256K1_PRIME):
+        raise ValueError("Point coordinates out of secp256k1 prime field range")
     prefix = COMPRESSED_EVEN_PREFIX if (y_coord & 1) == 0 else COMPRESSED_ODD_PREFIX
     return bytes([prefix]) + x_coord.to_bytes(32, "big")
 
 
 def verify_compressed_pubkey_on_curve(pubkey_hex: str) -> bool:
-    try:
-        raw = bytes.fromhex(pubkey_hex)
-    except ValueError:
+    if not isinstance(pubkey_hex, str) or len(pubkey_hex) != COMPRESSED_PUBKEY_HEX_LEN:
         return False
+    if not COMPRESSED_HEX_RE.match(pubkey_hex):
+        return False
+    raw = bytes.fromhex(pubkey_hex)
     if len(raw) != COMPRESSED_PUBKEY_BYTES or raw[0] not in (COMPRESSED_EVEN_PREFIX, COMPRESSED_ODD_PREFIX):
         return False
     x_coord = int.from_bytes(raw[1:], "big")
@@ -191,6 +198,10 @@ def base58check_encode(payload: bytes) -> str:
 
 
 def pubkey_bytes_to_p2pkh_address(pubkey_bytes: bytes) -> str:
+    if len(pubkey_bytes) not in (COMPRESSED_PUBKEY_BYTES, UNCOMPRESSED_PUBKEY_BYTES):
+        raise ValueError(
+            f"Invalid public key length {len(pubkey_bytes)} (expected {COMPRESSED_PUBKEY_BYTES} or {UNCOMPRESSED_PUBKEY_BYTES})"
+        )
     sha256_hash = hashlib.sha256(pubkey_bytes).digest()
     hash160 = ripemd160_digest(sha256_hash)
     return base58check_encode(MAINNET_P2PKH_VERSION + hash160)

@@ -7,6 +7,7 @@ use std::collections::hash_map::RandomState;
 use std::ffi::{CStr, CString, c_void};
 use std::fs;
 use std::hash::{BuildHasher, Hasher};
+use std::path::Path;
 use std::ptr;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -193,21 +194,43 @@ impl P71CudaEngine {
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_else(|_| format!("NVIDIA CUDA GPU #{device_id}"));
 
-        let mut sm_count: i32 = 46;
-        let _ = unsafe {
-            (api.cu_device_get_attribute)(
-                &mut sm_count,
-                crate::kangaroo_cuda::CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT,
-                dev,
-            )
-        };
+        let mut sm_count: i32 = 0;
+        check_cu(
+            unsafe {
+                (api.cu_device_get_attribute)(
+                    &mut sm_count,
+                    crate::kangaroo_cuda::CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT,
+                    dev,
+                )
+            },
+            "cuDeviceGetAttribute(MULTIPROCESSOR_COUNT)",
+        )?;
+        if sm_count <= 0 {
+            return Err(format!(
+                "Invalid multiprocessor count ({sm_count}) reported for CUDA device #{device_id}"
+            ));
+        }
 
         let mut ctx: *mut c_void = ptr::null_mut();
         check_cu(unsafe { (api.cu_ctx_create)(&mut ctx, 0, dev) }, "cuCtxCreate_v2")?;
 
+        let cleanup_ctx = |ctx_ptr: *mut c_void, mod_ptr: *mut c_void| unsafe {
+            if !mod_ptr.is_null() {
+                let _ = (api.cu_module_unload)(mod_ptr);
+            }
+            if !ctx_ptr.is_null() {
+                let _ = (api.cu_ctx_destroy)(ctx_ptr);
+            }
+        };
+
         let ptx_source = generate_p71_ptx_with_max_regs(max_regs);
-        let ptx_cstr = CString::new(ptx_source)
-            .map_err(|e| format!("Invalid P71 PTX string (interior NUL): {e}"))?;
+        let ptx_cstr = match CString::new(ptx_source) {
+            Ok(s) => s,
+            Err(e) => {
+                cleanup_ctx(ctx, ptr::null_mut());
+                return Err(format!("Invalid P71 PTX string (interior NUL): {e}"));
+            }
+        };
 
         let mut info_log = vec![0u8; JIT_LOG_CAPACITY];
         let mut err_log = vec![0u8; JIT_LOG_CAPACITY];
@@ -238,59 +261,39 @@ impl P71CudaEngine {
             let err_msg = CStr::from_bytes_until_nul(&err_log)
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            let _ = unsafe { (api.cu_ctx_destroy)(ctx) };
+            cleanup_ctx(ctx, ptr::null_mut());
             return Err(format!(
                 "cuModuleLoadDataEx(p71_ptx) failed (rc={rc}): {err_msg}"
             ));
         }
 
-        let mut search_kernel: *mut c_void = ptr::null_mut();
-        check_cu(
-            unsafe {
-                (api.cu_module_get_function)(
-                    &mut search_kernel,
-                    module,
-                    b"p71_search_kernel\0".as_ptr(),
-                )
-            },
+        let load_fn = |name: &'static [u8], label: &str| -> Result<*mut c_void, String> {
+            let mut func: *mut c_void = ptr::null_mut();
+            if let Err(e) = check_cu(
+                unsafe { (api.cu_module_get_function)(&mut func, module, name.as_ptr()) },
+                label,
+            ) {
+                cleanup_ctx(ctx, module);
+                return Err(e);
+            }
+            Ok(func)
+        };
+
+        let search_kernel = load_fn(
+            b"p71_search_kernel\0",
             "cuModuleGetFunction(p71_search_kernel)",
         )?;
-
-        let mut pass1_kernel: *mut c_void = ptr::null_mut();
-        check_cu(
-            unsafe {
-                (api.cu_module_get_function)(
-                    &mut pass1_kernel,
-                    module,
-                    b"p71_pass1_safegcd\0".as_ptr(),
-                )
-            },
+        let pass1_kernel = load_fn(
+            b"p71_pass1_safegcd\0",
             "cuModuleGetFunction(p71_pass1_safegcd)",
         )?;
-
-        let mut pass2_kernel: *mut c_void = ptr::null_mut();
-        check_cu(
-            unsafe {
-                (api.cu_module_get_function)(
-                    &mut pass2_kernel,
-                    module,
-                    b"p71_pass2_hash\0".as_ptr(),
-                )
-            },
+        let pass2_kernel = load_fn(
+            b"p71_pass2_hash\0",
             "cuModuleGetFunction(p71_pass2_hash)",
         )?;
-
         #[cfg(test)]
-        let mut test_hash160_kernel: *mut c_void = ptr::null_mut();
-        #[cfg(test)]
-        check_cu(
-            unsafe {
-                (api.cu_module_get_function)(
-                    &mut test_hash160_kernel,
-                    module,
-                    b"p71_test_hash160\0".as_ptr(),
-                )
-            },
+        let test_hash160_kernel = load_fn(
+            b"p71_test_hash160\0",
             "cuModuleGetFunction(p71_test_hash160)",
         )?;
 
@@ -309,8 +312,16 @@ impl P71CudaEngine {
         })
     }
 
+    fn bind_ctx(&self) -> Result<(), String> {
+        check_cu(
+            unsafe { (self.api.cu_ctx_set_current)(self.ctx) },
+            "cuCtxSetCurrent(P71CudaEngine)",
+        )
+    }
+
     #[cfg(test)]
     pub fn test_hash160_batch(&self, points: &[AffinePoint]) -> Result<Vec<[u8; 20]>, String> {
+        self.bind_ctx()?;
         let n = points.len();
         if n == 0 {
             return Ok(Vec::new());
@@ -376,6 +387,10 @@ impl P71CudaEngine {
         steps_per_dispatch: u32,
         dispatches: u32,
     ) -> Result<(u64, f64, f64), String> {
+        self.bind_ctx()?;
+        if num_blocks == 0 || steps_per_dispatch == 0 || dispatches == 0 {
+            return Err("P71 benchmark num_blocks, steps_per_dispatch, and dispatches must be > 0".to_string());
+        }
         let num_threads = (num_blocks * P71_CUDA_BLOCK_SIZE) as usize;
         let g_table = build_g_table(half_window as usize)?;
         let window_size = (2 * half_window + 1) as u64;
@@ -501,6 +516,10 @@ impl P71CudaEngine {
         steps_per_dispatch: u32,
         dispatches: u32,
     ) -> Result<(u64, f64, f64), String> {
+        self.bind_ctx()?;
+        if num_blocks == 0 || steps_per_dispatch == 0 || dispatches == 0 {
+            return Err("P71 split benchmark num_blocks, steps_per_dispatch, and dispatches must be > 0".to_string());
+        }
         let num_threads = (num_blocks * P71_CUDA_BLOCK_SIZE) as usize;
         let g_table = build_g_table(half_window as usize)?;
         let window_size = (2 * half_window + 1) as u64;
@@ -551,7 +570,6 @@ impl P71CudaEngine {
         let mut p_fout = d_fout.ptr;
         let mut p_nt = num_threads as u32;
         let mut p_hw = half_window;
-        let mut p_step_idx: u32 = 0;
         let mut p_ntgt = target_words.len() as u32;
         let mut p_ba = bloom_a;
         let mut p_bb = bloom_b;
@@ -583,7 +601,7 @@ impl P71CudaEngine {
             (&mut p_fout as *mut u64).cast(),
             (&mut p_nt as *mut u32).cast(),
             (&mut p_hw as *mut u32).cast(),
-            (&mut p_step_idx as *mut u32).cast(),
+            ptr::null_mut(),
             (&mut p_ntgt as *mut u32).cast(),
             (&mut p_ba as *mut u64).cast(),
             (&mut p_bb as *mut u64).cast(),
@@ -591,6 +609,8 @@ impl P71CudaEngine {
 
         // Warmup
         for _ in 0..2 {
+            let mut warmup_step: u32 = 0;
+            args2[14] = ptr::addr_of_mut!(warmup_step).cast();
             check_cu(
                 unsafe {
                     (self.api.cu_launch_kernel)(
@@ -615,8 +635,8 @@ impl P71CudaEngine {
         let started = Instant::now();
         let total_steps = steps_per_dispatch * dispatches;
         for s in 0..total_steps {
-            p_step_idx = s;
-            let _ = p_step_idx;
+            let mut step_val = s;
+            args2[14] = ptr::addr_of_mut!(step_val).cast();
             check_cu(
                 unsafe {
                     (self.api.cu_launch_kernel)(
@@ -654,6 +674,10 @@ impl P71CudaEngine {
         half_window: u32,
         steps_per_dispatch: u32,
     ) -> Result<(Vec<(usize, u128)>, u64, f64), String> {
+        self.bind_ctx()?;
+        if num_blocks == 0 || steps_per_dispatch == 0 {
+            return Err("scan_contiguous_multi_target requires num_blocks > 0 and steps_per_dispatch > 0".to_string());
+        }
         if range_end < range_start {
             return Err("Invalid scan range: range_end < range_start".to_string());
         }
@@ -668,11 +692,15 @@ impl P71CudaEngine {
         let (target_words, bloom_a, bloom_b) = prepare_target_words_and_bloom(targets)?;
         let num_threads = (num_blocks * P71_CUDA_BLOCK_SIZE) as usize;
         let window_size = (2 * half_window + 1) as u128;
-        let total_keys_span = range_end - range_start + 1;
+        let total_keys_span = range_end
+            .checked_sub(range_start)
+            .and_then(|d| d.checked_add(1))
+            .ok_or_else(|| "Scan range span overflows u128".to_string())?;
         let keys_per_grid_window = (num_threads as u128) * window_size;
-        let total_windows_per_thread =
-            (total_keys_span + keys_per_grid_window - 1) / keys_per_grid_window;
-        let lane_key_stride = total_windows_per_thread * window_size;
+        let total_windows_per_thread = total_keys_span.div_ceil(keys_per_grid_window);
+        let lane_key_stride = total_windows_per_thread
+            .checked_mul(window_size)
+            .ok_or_else(|| "lane_key_stride overflow".to_string())?;
 
         let first_center = range_start + hw;
         let g_table = build_g_table(half_window as usize)?;
@@ -718,7 +746,6 @@ impl P71CudaEngine {
         let mut p_fout = d_fout.ptr;
         let mut p_nt = num_threads as u32;
         let mut p_hw = half_window;
-        let mut p_step_idx: u32 = 0;
         let mut p_ntgt = target_words.len() as u32;
         let mut p_ba = bloom_a;
         let mut p_bb = bloom_b;
@@ -750,7 +777,7 @@ impl P71CudaEngine {
             (&mut p_fout as *mut u64).cast(),
             (&mut p_nt as *mut u32).cast(),
             (&mut p_hw as *mut u32).cast(),
-            (&mut p_step_idx as *mut u32).cast(),
+            ptr::null_mut(),
             (&mut p_ntgt as *mut u32).cast(),
             (&mut p_ba as *mut u64).cast(),
             (&mut p_bb as *mut u64).cast(),
@@ -764,13 +791,13 @@ impl P71CudaEngine {
         let mut host_recs = vec![FoundRecord::default(); P71_MAX_FOUND_RECORDS];
 
         while windows_done < total_windows_per_thread {
-            let remaining = (total_windows_per_thread - windows_done) as u32;
-            let batch_steps = remaining.min(steps_per_dispatch);
+            let batch_steps = (total_windows_per_thread - windows_done)
+                .min(steps_per_dispatch as u128) as u32;
 
             // Enqueue `batch_steps` split (SafeGCD 104r -> Hash160 118r) pairs asynchronously on GPU stream
             for s in 0..batch_steps {
-                p_step_idx = s;
-                let _ = p_step_idx;
+                let mut step_val = s;
+                args2[14] = ptr::addr_of_mut!(step_val).cast();
                 check_cu(
                     unsafe {
                         (self.api.cu_launch_kernel)(
@@ -909,6 +936,17 @@ impl P71CudaEngine {
         half_window: u32,
         steps_per_dispatch: u32,
     ) -> Result<Option<u128>, String> {
+        self.bind_ctx()?;
+        if num_blocks == 0 || steps_per_dispatch == 0 {
+            return Err("scan_random_subranges requires num_blocks > 0 and steps_per_dispatch > 0".to_string());
+        }
+        let hw = half_window as u128;
+        if range_start <= 2 * hw + 1 {
+            return Err(format!(
+                "range_start ({range_start}) must exceed 2*half_window+1 ({}) to avoid P==Q",
+                2 * hw + 1
+            ));
+        }
         let target_hash160 = decode_p2pkh_address(target_address)?;
         let num_threads = (num_blocks * P71_CUDA_BLOCK_SIZE) as usize;
         let window_size = (2 * half_window + 1) as u128;
@@ -918,7 +956,8 @@ impl P71CudaEngine {
             * (P71_DISPATCHES_PER_RANDOM_SUBRANGE as u128);
         let full_span = range_end
             .checked_sub(range_start)
-            .ok_or_else(|| "Invalid range: end < start".to_string())?;
+            .and_then(|d| d.checked_add(1))
+            .ok_or_else(|| "Invalid range: end < start or u128 span overflow".to_string())?;
         if subrange_span >= full_span {
             let (found, checked, sec) = self.scan_contiguous_range(
                 target_hash160,
@@ -937,7 +976,7 @@ impl P71CudaEngine {
             return Ok(found);
         }
 
-        let max_offset = full_span - subrange_span;
+        let max_offset = (full_span - subrange_span).saturating_add(1);
         let seed_raw = os_entropy_u128();
         let mut rng_state = (seed_raw as u64) ^ ((seed_raw >> 64) as u64);
 
@@ -1079,7 +1118,13 @@ impl P71CudaEngine {
                         "FOUND TARGET {target_address}!\nPrivate Key (hex): {candidate:064x}\nPrivate Key (WIF): {wif}\nCRITICAL: DO NOT broadcast to public mempool — submit raw signed tx directly via MARA Slipstream!\n"
                     );
                     println!("\n{msg}");
-                    if let Err(err) = fs::write(P71_FOUND_OUTPUT_REL_PATH, &msg) {
+                    let out_path = Path::new(P71_FOUND_OUTPUT_REL_PATH);
+                    if let Some(parent) = out_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+                        if let Err(err) = fs::create_dir_all(parent) {
+                            eprintln!("ERROR creating directory {}: {err}", parent.display());
+                        }
+                    }
+                    if let Err(err) = fs::write(out_path, &msg) {
                         eprintln!("ERROR writing found key to {P71_FOUND_OUTPUT_REL_PATH}: {err}");
                     }
                     return Ok(Some(candidate));

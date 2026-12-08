@@ -1,5 +1,5 @@
 {
-  "generated_utc": "2026-12-06T22:31:06Z",
+  "generated_utc": "2026-12-08T19:05:31Z",
   "project_root": "D:\\Estudos\\Projetos\\Ciencia de Dados\\BTCPuzzle",
   "all_critical_passed": true,
   "passed_count": 6,
@@ -57,10 +57,10 @@
       "name": "lattice_engine_cpp",
       "critical": true,
       "passed": true,
-      "summary": "bkz_engine.exe (3,134,475 B) smoke [cli_help] OK",
+      "summary": "bkz_engine.exe (3,092,002 B) smoke [cli_help] OK",
       "details": {
         "binary_path": "D:\\Estudos\\Projetos\\Ciencia de Dados\\BTCPuzzle\\tools\\lattice\\bkz_engine.exe",
-        "size_bytes": 3134475,
+        "size_bytes": 3092002,
         "smoke_mode": "cli_help",
         "returncode": 0,
         "stdout_preview": "Usage: bkz_engine [--mode lll|deeplll|bkz] [--beta N] [--delta D] [--max-tours T] [--prune] [--verify] [--force-mp] [--no-basis] [--selftest]\r\nReads 'dim cols' followed by dim*cols signed decimal integers from stdin.",
@@ -101,26 +101,29 @@
       "name": "kangaroo_rs_release",
       "critical": true,
       "passed": true,
-      "summary": "kangaroo_rs.exe present (5,182,464 B, rc=0)",
+      "summary": "kangaroo_rs.exe present (5,782,016 B, rc=0)",
       "details": {
         "binary_path": "D:\\Estudos\\Projetos\\Ciencia de Dados\\BTCPuzzle\\kangaroo_rs\\target\\release\\kangaroo_rs.exe",
-        "size_bytes": 5182464,
+        "size_bytes": 5782016,
         "help_returncode": 0,
-        "stdout_preview": "Usage: kangaroo_rs [benchmark | ptx-tune | dump-ptx | solve <bits> <cpu|gpu|cuda> <standard|three|sota> | p71-tune | p71-solve <bits> | p71-scan [seconds] | p71-range <start_hex> <end_hex> <addr1[,addr2,...]> | dump-p71-ptx]"
+        "stdout_preview": "Usage: kangaroo_rs [devices | benchmark | ptx-tune | dump-ptx | dump-p71-ptx | dump-tw-v3-ptx | solve <bits> <cpu|gpu|cuda> <standard|three|sota> | p71-tune | p71-solve <bits> | p71-scan [seconds] | p71-range <start_hex> <end_hex> <addr1[,a"
       }
     },
     {
       "name": "audit_reports",
       "critical": true,
       "passed": true,
-      "summary": "10 valid JSON reports, 10 MD reports",
+      "summary": "13 valid JSON reports, 12 MD reports",
       "details": {
         "valid_json_reports": [
           "bkz_lattice_audit.json",
+          "c_ab_b44_r250.json",
+          "c_bench_b44.json",
           "coppersmith_bkz_140_160.json",
           "cryptanalysis_audit.json",
           "galois_algebraic_audit.json",
           "glv_symmetry_audit.json",
+          "hypothesis_lab_results.json",
           "kangaroo_benchmark.json",
           "pari_algebraic_audit.json",
           "prng_derivation_audit.json",
@@ -132,10 +135,12 @@
         "missing_required_md": [],
         "markdown_reports": [
           "bkz_lattice_report.md",
+          "constant_c_optimization_report.md",
           "coppersmith_bkz_140_160.md",
           "cryptanalysis_report.md",
           "galois_algebraic_report.md",
           "glv_symmetry_report.md",
+          "hypothesis_lab_report.md",
           "pari_algebraic_report.md",
           "prng_derivation_report.md",
           "research_summary.md",

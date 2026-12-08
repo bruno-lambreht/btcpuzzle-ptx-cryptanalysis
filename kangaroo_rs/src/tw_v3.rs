@@ -194,6 +194,9 @@ impl SDist {
             return None;
         }
         let m2 = u64::from_be_bytes(bytes[9..17].try_into().ok()?);
+        if m2 > u32::MAX as u64 {
+            return None;
+        }
         let m1 = u64::from_be_bytes(bytes[17..25].try_into().ok()?);
         let m0 = u64::from_be_bytes(bytes[25..33].try_into().ok()?);
         if neg && (m0 | m1 | m2) == 0 {
@@ -358,11 +361,24 @@ impl TwV3Params {
                 raw.audit_bits, raw.dp_bits
             ));
         }
+        let _ = dist_limit_u192(raw.max_distance_bits)?;
+        if raw.start_bits == 0 || raw.start_bits > raw.max_distance_bits {
+            return Err(format!(
+                "Invalid start_bits={} (must be in 1..={})",
+                raw.start_bits, raw.max_distance_bits
+            ));
+        }
+        if raw.max_kangaroos_per_job == 0 {
+            return Err("max_kangaroos_per_job must be > 0".to_string());
+        }
         let mut jump_distances = Vec::with_capacity(raw.jump_count);
         for s in &raw.jump_distances {
-            jump_distances.push(parse_hex_u128_limbs(s)?);
+            let d = parse_hex_u128_limbs(s)?;
+            if d == [0, 0] {
+                return Err("Jump distance 0 is forbidden".to_string());
+            }
+            jump_distances.push(d);
         }
-        let _ = dist_limit_u192(raw.max_distance_bits)?;
         Ok(Self {
             dp_bits: raw.dp_bits,
             audit_bits: raw.audit_bits,
@@ -833,7 +849,7 @@ pub struct TwV3Checkpoint {
 }
 
 pub fn save_checkpoint(path: &Path, ck: &TwV3Checkpoint) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(parent)
             .map_err(|e| format!("Failed creating checkpoint dir {}: {e}", parent.display()))?;
     }
@@ -844,8 +860,13 @@ pub fn save_checkpoint(path: &Path, ck: &TwV3Checkpoint) -> Result<(), String> {
         "basePoint": ck.base_point,
     });
     let header_bytes = header.to_string().into_bytes();
+    let payload_bytes = ck
+        .kangaroos
+        .len()
+        .checked_mul(2 * CHECKPOINT_SD_BYTES)
+        .ok_or_else(|| "Checkpoint kangaroo count overflows byte size".to_string())?;
     let mut buf = Vec::with_capacity(
-        CHECKPOINT_MAGIC.len() + header_bytes.len() + 9 + ck.kangaroos.len() * 2 * CHECKPOINT_SD_BYTES + 32,
+        CHECKPOINT_MAGIC.len() + header_bytes.len() + 9 + payload_bytes + 32,
     );
     buf.extend_from_slice(CHECKPOINT_MAGIC);
     buf.extend_from_slice(&header_bytes);
@@ -858,7 +879,9 @@ pub fn save_checkpoint(path: &Path, ck: &TwV3Checkpoint) -> Result<(), String> {
     let checksum = sha256(&buf);
     buf.extend_from_slice(&checksum);
 
-    let tmp = path.with_extension("tmp");
+    let mut tmp_os = path.as_os_str().to_os_string();
+    tmp_os.push(format!(".{}.tmp", std::process::id()));
+    let tmp = std::path::PathBuf::from(tmp_os);
     {
         let mut f = fs::File::create(&tmp)
             .map_err(|e| format!("Failed creating temp checkpoint {}: {e}", tmp.display()))?;
@@ -872,32 +895,67 @@ pub fn save_checkpoint(path: &Path, ck: &TwV3Checkpoint) -> Result<(), String> {
 }
 
 pub fn load_checkpoint(path: &Path) -> Option<TwV3Checkpoint> {
-    let bytes = fs::read(path).ok()?;
+    let bytes = match fs::read(path) {
+        Ok(b) => b,
+        Err(err) => {
+            if err.kind() != std::io::ErrorKind::NotFound {
+                eprintln!("[tw-v3] WARNING: failed reading checkpoint {}: {err}", path.display());
+            }
+            return None;
+        }
+    };
     if bytes.len() < CHECKPOINT_MAGIC.len() + 32 || !bytes.starts_with(CHECKPOINT_MAGIC) {
+        eprintln!("[tw-v3] WARNING: invalid checkpoint header/size in {}", path.display());
         return None;
     }
     let (body, sum) = bytes.split_at(bytes.len() - 32);
     if sha256(body) != sum {
+        eprintln!("[tw-v3] WARNING: checkpoint SHA-256 mismatch in {}", path.display());
         return None;
     }
     let rest = &body[CHECKPOINT_MAGIC.len()..];
-    let nl = rest.iter().position(|&b| b == b'\n')?;
-    let header: serde_json::Value = serde_json::from_slice(&rest[..nl]).ok()?;
+    let Some(nl) = rest.iter().position(|&b| b == b'\n') else {
+        eprintln!("[tw-v3] WARNING: malformed checkpoint newline in {}", path.display());
+        return None;
+    };
+    let header: serde_json::Value = match serde_json::from_slice(&rest[..nl]) {
+        Ok(v) => v,
+        Err(err) => {
+            eprintln!("[tw-v3] WARNING: invalid checkpoint JSON header in {}: {err}", path.display());
+            return None;
+        }
+    };
     let mut p = &rest[nl + 1..];
-    let count = u64::from_le_bytes(p.get(..8)?.try_into().ok()?) as usize;
+    let Some(count_bytes) = p.get(..8).and_then(|s| s.try_into().ok()) else {
+        eprintln!("[tw-v3] WARNING: truncated checkpoint kangaroo count in {}", path.display());
+        return None;
+    };
+    let Ok(count) = usize::try_from(u64::from_le_bytes(count_bytes)) else {
+        eprintln!("[tw-v3] WARNING: checkpoint kangaroo count exceeds usize in {}", path.display());
+        return None;
+    };
     p = &p[8..];
-    if p.len() != count * 2 * CHECKPOINT_SD_BYTES {
+    if count.checked_mul(2 * CHECKPOINT_SD_BYTES) != Some(p.len()) {
+        eprintln!("[tw-v3] WARNING: checkpoint payload length mismatch in {}", path.display());
         return None;
     }
     let mut kangaroos = Vec::with_capacity(count);
     for chunk in p.chunks_exact(2 * CHECKPOINT_SD_BYTES) {
-        let d = SDist::decode_bpkc3(&chunk[..CHECKPOINT_SD_BYTES])?;
-        let a = SDist::decode_bpkc3(&chunk[CHECKPOINT_SD_BYTES..])?;
+        let Some(d) = SDist::decode_bpkc3(&chunk[..CHECKPOINT_SD_BYTES]) else {
+            eprintln!("[tw-v3] WARNING: corrupt distance entry in {}", path.display());
+            return None;
+        };
+        let Some(a) = SDist::decode_bpkc3(&chunk[CHECKPOINT_SD_BYTES..]) else {
+            eprintln!("[tw-v3] WARNING: corrupt audit entry in {}", path.display());
+            return None;
+        };
         kangaroos.push((d, a));
     }
+    let epoch_u64 = header["epoch"].as_u64()?;
+    let epoch = u32::try_from(epoch_u64).ok()?;
     Some(TwV3Checkpoint {
         job_id: header["jobId"].as_str()?.to_string(),
-        epoch: header["epoch"].as_u64()? as u32,
+        epoch,
         base_index: header["baseIndex"].as_u64()?,
         base_point: header["basePoint"].as_str()?.to_string(),
         kangaroos,
@@ -983,8 +1041,15 @@ impl TwV3CudaEngine {
         check_cu(unsafe { (api.cu_ctx_create)(&mut ctx, 0, dev) }, "cuCtxCreate_v2")?;
 
         let ptx_source = generate_tw_v3_ptx();
-        let ptx_cstr = CString::new(ptx_source)
-            .map_err(|e| format!("Invalid tw-v3 PTX string (interior NUL): {e}"))?;
+        let ptx_cstr = match CString::new(ptx_source) {
+            Ok(s) => s,
+            Err(e) => {
+                unsafe {
+                    let _ = (api.cu_ctx_destroy)(ctx);
+                }
+                return Err(format!("Invalid tw-v3 PTX string (interior NUL): {e}"));
+            }
+        };
 
         let mut info_log = vec![0u8; JIT_LOG_CAPACITY];
         let mut err_log = vec![0u8; JIT_LOG_CAPACITY];
@@ -1061,14 +1126,20 @@ impl TwV3CudaEngine {
         })
     }
 
+    fn bind_ctx(&self) -> Result<(), String> {
+        check_cu(
+            unsafe { (self.api.cu_ctx_set_current)(self.ctx) },
+            "cuCtxSetCurrent(TwV3CudaEngine)",
+        )
+    }
+
     pub fn recommended_geometry(&self, max_kangaroos: u64) -> (u32, u32) {
         let mut blocks = ((self.sm_count.max(1) as u32) * DEFAULT_TW_V3_BLOCKS_PER_SM).max(1);
         let mut batch = DEFAULT_TW_V3_BATCH;
-        let max_k = max_kangaroos.max(128) as u64;
-        while (blocks as u64) * (TW_V3_CUDA_BLOCK_SIZE as u64) * (batch as u64) > max_k && batch > 1 {
+        while (blocks as u64) * (TW_V3_CUDA_BLOCK_SIZE as u64) * (batch as u64) > max_kangaroos && batch > 1 {
             batch -= 1;
         }
-        while (blocks as u64) * (TW_V3_CUDA_BLOCK_SIZE as u64) * (batch as u64) > max_k && blocks > 1 {
+        while (blocks as u64) * (TW_V3_CUDA_BLOCK_SIZE as u64) * (batch as u64) > max_kangaroos && blocks > 1 {
             blocks -= 1;
         }
         (blocks, batch)
@@ -1082,6 +1153,10 @@ impl TwV3CudaEngine {
         table: &TwV3JumpTable,
         initial: &[TwV3Kangaroo],
     ) -> Result<TwV3GpuSession<'a>, String> {
+        self.bind_ctx()?;
+        if blocks == 0 || batch == 0 {
+            return Err("tw-v3 session requires blocks > 0 and batch > 0".to_string());
+        }
         let num_threads = blocks * TW_V3_CUDA_BLOCK_SIZE;
         let num_kangaroos = (num_threads * batch) as usize;
         if initial.len() != num_kangaroos {
@@ -1130,7 +1205,13 @@ impl TwV3CudaEngine {
         let mut audit_lo = Vec::with_capacity(num_kangaroos);
         let mut audit_hi = Vec::with_capacity(num_kangaroos);
 
-        for k in initial {
+        for (k_i, k) in initial.iter().enumerate() {
+            if k.dist.mag[2] > u32::MAX as u64 {
+                return Err(format!(
+                    "Kangaroo #{k_i} distance limb[2] (0x{:x}) exceeds 160-bit GPU d_hi capacity",
+                    k.dist.mag[2]
+                ));
+            }
             x_lo.push([k.pos.x.limbs[0], k.pos.x.limbs[1]]);
             x_hi.push([k.pos.x.limbs[2], k.pos.x.limbs[3]]);
             y_lo.push([k.pos.y.limbs[0], k.pos.y.limbs[1]]);
@@ -1336,6 +1417,10 @@ impl<'a> TwV3GpuSession<'a> {
         &mut self,
         steps_per_dispatch: u32,
     ) -> Result<(Vec<TwV3FoundDp>, Vec<usize>, u64), String> {
+        self.engine.bind_ctx()?;
+        if steps_per_dispatch == 0 {
+            return Ok((Vec::new(), Vec::new(), 0));
+        }
         self.d_dp_counter.zero_u32(1)?;
         self.d_exh_counter.zero_u32(1)?;
         self.d_adds_out.zero_u32(2)?;
@@ -1440,6 +1525,12 @@ impl<'a> TwV3GpuSession<'a> {
         self.d_exh_counter.download_slice(&mut exh_cnt)?;
         self.d_adds_out.download_slice(&mut adds_arr)?;
 
+        if dp_cnt[0] > MAX_TW_V3_DPS_PER_DISPATCH {
+            eprintln!(
+                "[tw-v3] WARNING: DP output buffer overflow ({} > {}), dropping excess DPs",
+                dp_cnt[0], MAX_TW_V3_DPS_PER_DISPATCH
+            );
+        }
         let n_dps = (dp_cnt[0] as usize).min(MAX_TW_V3_DPS_PER_DISPATCH as usize);
         let mut dps = Vec::with_capacity(n_dps);
         if n_dps > 0 {
@@ -1473,6 +1564,14 @@ impl<'a> TwV3GpuSession<'a> {
             }
         }
 
+        if exh_cnt[0] > MAX_TW_V3_EXH_PER_DISPATCH {
+            eprintln!(
+                "[tw-v3] WARNING: exhausted output buffer overflow ({} > {}), {} frozen kangaroos deferred",
+                exh_cnt[0],
+                MAX_TW_V3_EXH_PER_DISPATCH,
+                exh_cnt[0] - MAX_TW_V3_EXH_PER_DISPATCH
+            );
+        }
         let n_exh = (exh_cnt[0] as usize).min(MAX_TW_V3_EXH_PER_DISPATCH as usize);
         let mut exhausted = Vec::with_capacity(n_exh);
         if n_exh > 0 {
@@ -1497,16 +1596,24 @@ impl<'a> TwV3GpuSession<'a> {
     }
 
     /// Writes freshly reseeded kangaroos in a single DMA upload + GPU scatter kernel launch.
-    pub fn write_kangaroos(&mut self, updates: &[(usize, TwV3Kangaroo)]) -> Result<(), String> {
+    pub fn write_kangaroos(&mut self, updates: &[(usize, TwV3Kangaroo)]) -> Result<usize, String> {
+        self.engine.bind_ctx()?;
         if updates.is_empty() {
-            return Ok(());
+            return Ok(0);
         }
+        let mut written_total = 0usize;
         const CHUNK: usize = MAX_TW_V3_EXH_PER_DISPATCH as usize;
         for chunk in updates.chunks(CHUNK) {
             let mut records = Vec::with_capacity(chunk.len());
             for &(idx, ref k) in chunk {
                 if idx >= self.num_kangaroos {
                     continue;
+                }
+                if k.dist.mag[2] > u32::MAX as u64 {
+                    return Err(format!(
+                        "Reseed kangaroo #{idx} distance limb[2] (0x{:x}) exceeds 160-bit GPU d_hi capacity",
+                        k.dist.mag[2]
+                    ));
                 }
                 records.push(CudaTwV3ReseedRecord {
                     x: k.pos.x.limbs,
@@ -1521,6 +1628,7 @@ impl<'a> TwV3GpuSession<'a> {
             if records.is_empty() {
                 continue;
             }
+            written_total += records.len();
             self.d_reseed_stage.upload_slice(&records)?;
 
             let mut p_records = self.d_reseed_stage.ptr;
@@ -1577,11 +1685,13 @@ impl<'a> TwV3GpuSession<'a> {
         check_cu(
             unsafe { (self.engine.api.cu_ctx_synchronize)() },
             "cuCtxSynchronize(scatter_reseed)",
-        )
+        )?;
+        Ok(written_total)
     }
 
     /// Downloads `(dist, last_audit)` pairs for atomic `BPKC3` checkpointing.
     pub fn snapshot_distances(&self) -> Result<Vec<(SDist, SDist)>, String> {
+        self.engine.bind_ctx()?;
         let mut d_lo = vec![[0u64; 2]; self.num_kangaroos];
         let mut d_hi = vec![0u32; self.num_kangaroos];
         let mut meta = vec![0u32; self.num_kangaroos];
@@ -1610,6 +1720,7 @@ impl<'a> TwV3GpuSession<'a> {
 
     #[cfg(test)]
     fn download_full_state(&self) -> Result<Vec<TwV3Kangaroo>, String> {
+        self.engine.bind_ctx()?;
         let n = self.num_kangaroos;
         let mut x_lo = vec![[0u64; 2]; n];
         let mut x_hi = vec![[0u64; 2]; n];
@@ -1732,6 +1843,26 @@ mod tests {
         let p_plus = point_at(&base, &d_pos).unwrap();
         let p_back = point_at(&p_plus, &d_neg).unwrap();
         assert_eq!(p_back, base);
+
+        // Reject >160-bit BPKC3 distance limb (prevents GPU d_hi truncation)
+        let mut raw_bad = Vec::new();
+        SDist::positive([1, 0, (u32::MAX as u64) + 1]).encode_bpkc3(&mut raw_bad);
+        assert!(SDist::decode_bpkc3(&raw_bad).is_none());
+
+        // Bare-filename checkpoint round-trip must succeed without create_dir_all("") error
+        let bare = Path::new("tw_v3_test_bare_ck.bin");
+        let ck = TwV3Checkpoint {
+            job_id: "test-job".to_string(),
+            epoch: 7,
+            base_index: 1,
+            base_point: "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798".to_string(),
+            kangaroos: vec![(d_pos, SDist::ZERO)],
+        };
+        save_checkpoint(bare, &ck).expect("save_checkpoint failed on bare filename");
+        let loaded = load_checkpoint(bare).expect("load_checkpoint failed on bare filename");
+        let _ = fs::remove_file(bare);
+        assert_eq!(loaded.epoch, 7);
+        assert_eq!(loaded.kangaroos, vec![(d_pos, SDist::ZERO)]);
     }
 
     #[test]

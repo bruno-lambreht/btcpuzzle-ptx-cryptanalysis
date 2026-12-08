@@ -6,6 +6,7 @@ import json
 import logging
 import math
 import os
+import shutil
 import statistics
 from datetime import datetime, timezone
 from pathlib import Path
@@ -84,6 +85,10 @@ def _poisson_upper_tail(observed: int, lam: float) -> float:
         return 1.0
     if lam <= 0.0:
         return 0.0
+    if lam > 700.0:
+        # Normal continuity-corrected upper tail avoids exp(-lam) underflow to 0 for large lambda.
+        z = (observed - 0.5 - lam) / math.sqrt(lam)
+        return max(0.0, min(1.0, 0.5 * math.erfc(z / math.sqrt(2.0))))
     cdf = 0.0
     term = math.exp(-lam)
     for k in range(observed):
@@ -131,6 +136,11 @@ def resolve_pari_gp_binary(project_root: Path = PROJECT_ROOT) -> Path:
     for default_path in DEFAULT_GP_CANDIDATES:
         if default_path.is_file():
             return default_path.resolve()
+
+    for exe_name in ("gp64", "gp"):
+        found = shutil.which(exe_name)
+        if found:
+            return Path(found).resolve()
 
     searched = ", ".join(str(p) for p in DEFAULT_GP_CANDIDATES)
     raise FileNotFoundError(
@@ -230,12 +240,18 @@ async def query_pari_version(gp_binary: Path) -> str:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
+    except OSError as exc:
+        LOGGER.error("Failed to spawn PARI/GP binary %s: %s", gp_binary, exc)
+        raise
+    try:
         stdout_bytes, stderr_bytes = await asyncio.wait_for(
             proc.communicate(),
             timeout=GP_VERSION_TIMEOUT_SECONDS,
         )
-    except (OSError, asyncio.TimeoutError) as exc:
-        LOGGER.error("Failed to query PARI/GP version from %s: %s", gp_binary, exc)
+    except (asyncio.TimeoutError, asyncio.CancelledError) as exc:
+        proc.kill()
+        await proc.wait()
+        LOGGER.error("PARI/GP --version interrupted/timed out for %s: %s", gp_binary, exc)
         raise
 
     stdout_text = stdout_bytes.decode("utf-8", errors="replace").strip()
@@ -272,15 +288,22 @@ async def run_pari_audit_subprocess(
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
+    except OSError as exc:
+        LOGGER.error("Failed to spawn PARI/GP binary %s: %s", gp_binary, exc)
+        raise
+    try:
         stdout_bytes, stderr_bytes = await asyncio.wait_for(
             proc.communicate(input=gp_stdin.encode("utf-8")),
             timeout=timeout_seconds,
         )
     except asyncio.TimeoutError as exc:
+        proc.kill()
+        await proc.wait()
         LOGGER.error("PARI/GP subprocess timed out after %.1fs", timeout_seconds)
         raise RuntimeError(f"PARI/GP audit timed out after {timeout_seconds:.1f}s") from exc
-    except OSError as exc:
-        LOGGER.error("Failed to spawn PARI/GP binary %s: %s", gp_binary, exc)
+    except asyncio.CancelledError:
+        proc.kill()
+        await proc.wait()
         raise
 
     stdout_text = stdout_bytes.decode("utf-8", errors="replace")
@@ -288,9 +311,16 @@ async def run_pari_audit_subprocess(
     if proc.returncode != 0:
         LOGGER.error("PARI/GP audit failed (rc=%s) | stderr=%s", proc.returncode, stderr_text)
         raise RuntimeError(f"PARI/GP exited with code {proc.returncode}: {stderr_text}")
-    if "***" in stderr_text or "***" in stdout_text:
-        LOGGER.error("PARI/GP reported runtime error | stderr=%s", stderr_text)
-        raise RuntimeError(f"PARI/GP script error detected: {stderr_text or stdout_text[:400]}")
+    non_warning_err_lines = [
+        ln for ln in stderr_text.splitlines() if "***" in ln and "Warning:" not in ln
+    ]
+    non_warning_out_lines = [
+        ln for ln in stdout_text.splitlines() if "***" in ln and "Warning:" not in ln
+    ]
+    if non_warning_err_lines or non_warning_out_lines:
+        detail = "\n".join(non_warning_err_lines + non_warning_out_lines)
+        LOGGER.error("PARI/GP reported runtime error: %s", detail)
+        raise RuntimeError(f"PARI/GP script error detected: {detail[:400]}")
 
     return stdout_text, stderr_text
 
@@ -603,9 +633,13 @@ def compute_smoothness_and_subgroup_summary(
         and all(ctrl["s3_nonzero"] for ctrl in parsed["semaev"]["negative_controls"])
     )
 
-    mean_alpha_k = statistics.mean(k_alphas)
-    std_alpha_k = statistics.stdev(k_alphas)
-    alpha_z_score = (mean_alpha_k - GOLOMB_DICKMAN_LAMBDA) / (std_alpha_k / math.sqrt(len(k_alphas)))
+    mean_alpha_k = statistics.mean(k_alphas) if k_alphas else 0.0
+    std_alpha_k = statistics.stdev(k_alphas) if len(k_alphas) > 1 else 0.0
+    alpha_z_score = (
+        (mean_alpha_k - GOLOMB_DICKMAN_LAMBDA) / (std_alpha_k / math.sqrt(len(k_alphas)))
+        if std_alpha_k > 0.0 and k_alphas
+        else 0.0
+    )
     alpha_two_sided_p = math.erfc(abs(alpha_z_score) / math.sqrt(2.0))
 
     rho_table, rho_step = _build_dickman_rho_table()

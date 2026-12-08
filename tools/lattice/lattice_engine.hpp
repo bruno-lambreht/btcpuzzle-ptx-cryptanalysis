@@ -235,8 +235,15 @@ public:
             return;
         }
         if (g > 1) {
-            for (int64_t& c : coeffs) {
-                c /= static_cast<int64_t>(g);
+            if (g == (static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) + 1ULL)) {
+                for (int64_t& c : coeffs) {
+                    c = (c == 0) ? 0 : -1;
+                }
+            } else {
+                const int64_t g_signed = static_cast<int64_t>(g);
+                for (int64_t& c : coeffs) {
+                    c /= g_signed;
+                }
             }
         }
 
@@ -275,10 +282,24 @@ public:
                 if (i == pivot || coeffs[i] == 0) {
                     continue;
                 }
+                if (coeffs[i] == std::numeric_limits<int64_t>::min() && cp == -1) {
+                    // Split INT64_MIN / -1 safely via BigInt without signed overflow UB.
+                    BigInt q_big;
+                    q_big.assign_u64(static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) + 1ULL, false);
+                    row_sub_mul_big(k + pivot, k + i, -q_big);
+                    coeffs[i] = 0;
+                    continue;
+                }
                 int64_t q = coeffs[i] / cp;
                 if (q != 0) {
                     // c_p * (b_p + q * b_i) + (c_i - q * c_p) * b_i == c_p * b_p + c_i * b_i.
-                    row_sub_mul_i64(k + pivot, k + i, -q);
+                    if (q == std::numeric_limits<int64_t>::min()) {
+                        BigInt neg_q;
+                        neg_q.assign_u64(static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) + 1ULL, false);
+                        row_sub_mul_big(k + pivot, k + i, neg_q);
+                    } else {
+                        row_sub_mul_i64(k + pivot, k + i, -q);
+                    }
                     coeffs[i] -= q * cp;
                 }
             }
@@ -361,18 +382,23 @@ public:
         }
     }
 
+    bool compute_row_mu(int i, const LatticeState& st) {
+        for (int j = 0; j < i; ++j) {
+            FloatT s = Traits::from_bigint(st.G[i][j]);
+            for (int l = 0; l < j; ++l) {
+                s = s - mu[j][l] * r[i][l];
+            }
+            r[i][j] = s;
+            mu[i][j] = s * inv_B_sq[j];
+        }
+        return true;
+    }
+
     bool update_to(int target_row, const LatticeState& st) {
         const FloatT one = Traits::from_double(1.0);
         for (int i = valid_rows; i <= target_row; ++i) {
             const FloatT g_ii = Traits::from_bigint(st.G[i][i]);
-            for (int j = 0; j < i; ++j) {
-                FloatT s = Traits::from_bigint(st.G[i][j]);
-                for (int l = 0; l < j; ++l) {
-                    s = s - mu[j][l] * r[i][l];
-                }
-                r[i][j] = s;
-                mu[i][j] = s * inv_B_sq[j];
-            }
+            compute_row_mu(i, st);
             FloatT diag = g_ii;
             for (int l = 0; l < i; ++l) {
                 diag = diag - mu[i][l] * r[i][l];
@@ -394,10 +420,42 @@ public:
         constexpr int MAX_PASSES = 64;
 
         for (int pass = 0; pass < MAX_PASSES; ++pass) {
-            if (valid_rows <= k) {
-                if (!update_to(k, st)) {
+            if (valid_rows < k) {
+                if (!update_to(k - 1, st)) {
                     return false;
                 }
+            }
+            bool row_k_valid = (valid_rows > k) || update_to(k, st);
+            if (!row_k_valid) {
+                // Row k suffered severe cancellation against rows 0..k-1 (e.g. near-parallel
+                // vectors); mu[k][0..k-1] is still valid, so try exact BigInt size-reduction first.
+                compute_row_mu(k, st);
+                bool reduced_any = false;
+                for (int j = k - 1; j >= 0; --j) {
+                    if (Traits::abs_val(mu[k][j]) > eta_f) {
+                        BigInt q;
+                        try {
+                            q = Traits::round_to_bigint(mu[k][j]);
+                        } catch (const std::exception&) {
+                            return false;
+                        }
+                        if (q.is_zero()) {
+                            continue;
+                        }
+                        st.row_sub_mul_big(k, j, q);
+                        reduced_any = true;
+                        const FloatT qf = Traits::from_bigint(q);
+                        mu[k][j] = mu[k][j] - qf;
+                        for (int l = 0; l < j; ++l) {
+                            mu[k][l] = mu[k][l] - qf * mu[j][l];
+                        }
+                    }
+                }
+                if (!reduced_any) {
+                    return false;
+                }
+                invalidate_from(k);
+                continue;
             }
             bool needs_reduce = false;
             for (int j = k - 1; j >= 0; --j) {
@@ -414,7 +472,12 @@ public:
             int ops_this_pass = 0;
             for (int j = k - 1; j >= 0; --j) {
                 if (Traits::abs_val(mu[k][j]) > eta_f) {
-                    BigInt q = Traits::round_to_bigint(mu[k][j]);
+                    BigInt q;
+                    try {
+                        q = Traits::round_to_bigint(mu[k][j]);
+                    } catch (const std::exception&) {
+                        return false;
+                    }
                     if (q.is_zero()) {
                         continue;
                     }
@@ -437,11 +500,12 @@ public:
             if (drift_risk || ops_this_pass >= 4 || pass > 0) {
                 invalidate_from(k);
                 if (!update_to(k, st)) {
-                    return false;
+                    // Retry size-reduction if another cancellation pass is needed.
+                    continue;
                 }
             }
         }
-        return true;
+        return valid_rows > k || update_to(k, st);
     }
 
     bool run_lll(LatticeState& st, int k_start, int k_end, double delta, double eta, bool deep) {
@@ -472,12 +536,18 @@ public:
                     k = std::max(k - 1, 1);
                 }
             } else {
-                FloatT proj = Traits::from_bigint(st.G[k][k]);
+                // Compute projected norms backwards additively from B_sq[k] so every term is
+                // non-negative and catastrophic subtractive cancellation is impossible.
+                std::vector<FloatT> proj(k + 1, Traits::zero());
+                proj[k] = B_sq[k];
+                for (int i = k - 1; i >= 0; --i) {
+                    proj[i] = proj[i + 1] + (mu[k][i] * mu[k][i]) * B_sq[i];
+                }
                 bool inserted = false;
                 for (int i = 0; i < k; ++i) {
                     // Standard Schnorr-Euchner restricted deep insertion window avoids exponential stalls.
                     bool allowed_depth = (i < 16) || (k - i <= 16);
-                    if (allowed_depth && proj < delta_f * B_sq[i]) {
+                    if (allowed_depth && proj[i] < delta_f * B_sq[i]) {
                         for (int idx = k; idx > i; --idx) {
                             st.row_swap(idx, idx - 1);
                             ++st.lll_swaps;
@@ -487,7 +557,6 @@ public:
                         inserted = true;
                         break;
                     }
-                    proj = proj - (mu[k][i] * mu[k][i]) * B_sq[i];
                 }
                 if (!inserted) {
                     ++k;
@@ -546,6 +615,9 @@ public:
         uint64_t nodes = 0;
         const uint64_t node_limit = cfg.max_enum_nodes_per_block;
 
+        constexpr double MAX_EXACT_ENUM_COORD_F64 = 4503599627370496.0;  // 2^52
+        constexpr int64_t MAX_EXACT_ENUM_COORD_I64 = 4503599627370496LL;
+
         while (nodes < node_limit) {
             ++nodes;
             const double diff = static_cast<double>(v[t]) - center[t];
@@ -556,17 +628,19 @@ public:
                     best_v = v;
                     found = true;
                 } else {
-                    --t;
                     double c = 0.0;
-                    for (int i = t + 1; i < m; ++i) {
+                    for (int i = t; i < m; ++i) {
                         if (v[i] != 0) {
-                            c -= static_cast<double>(v[i]) * mu_loc[i * m + t];
+                            c -= static_cast<double>(v[i]) * mu_loc[i * m + (t - 1)];
                         }
                     }
-                    center[t] = c;
-                    v[t] = static_cast<int64_t>(std::llround(c));
-                    step[t] = 1;
-                    continue;
+                    if (std::isfinite(c) && std::fabs(c) < MAX_EXACT_ENUM_COORD_F64) {
+                        --t;
+                        center[t] = c;
+                        v[t] = static_cast<int64_t>(std::llround(c));
+                        step[t] = 1;
+                        continue;
+                    }
                 }
             }
             ++t;
@@ -574,13 +648,20 @@ public:
                 break;
             }
             if (t >= last_nonzero) {
+                if (v[t] >= MAX_EXACT_ENUM_COORD_I64) {
+                    break;
+                }
                 last_nonzero = t;
                 ++v[t];
             } else {
+                const int64_t s = step[t];
+                if (s >= MAX_EXACT_ENUM_COORD_I64) {
+                    break;
+                }
                 if (static_cast<double>(v[t]) > center[t]) {
-                    v[t] -= step[t];
+                    v[t] -= s;
                 } else {
-                    v[t] += step[t];
+                    v[t] += s;
                 }
                 ++step[t];
             }
@@ -594,11 +675,10 @@ public:
         // Exact FloatT verification of projected norm ||pi_k(v)||^2 < (1 - 1e-5) * B_sq[k].
         FloatT proj_sq = Traits::zero();
         for (int j = 0; j < m; ++j) {
-            FloatT coord = Traits::from_double(static_cast<double>(best_v[j]));
+            FloatT coord = Traits::from_int64(best_v[j]);
             for (int i = j + 1; i < m; ++i) {
                 if (best_v[i] != 0) {
-                    coord = coord + Traits::from_double(static_cast<double>(best_v[i])) *
-                                        mu[k + i][k + j];
+                    coord = coord + Traits::from_int64(best_v[i]) * mu[k + i][k + j];
                 }
             }
             proj_sq = proj_sq + (coord * coord) * B_sq[k + j];
@@ -622,9 +702,9 @@ public:
         }
 
         std::vector<int64_t> coeffs;
+        int clean_blocks = 0;
         for (int tour = 0; tour < cfg.max_tours; ++tour) {
             st.bkz_tours = tour + 1;
-            int clean_blocks = 0;
             bool tour_changed = false;
 
             for (int k = 0; k < dim - 1; ++k) {
@@ -655,7 +735,7 @@ public:
                     break;
                 }
             }
-            if (!tour_changed) {
+            if (!tour_changed || clean_blocks >= dim - 1) {
                 break;
             }
         }
@@ -672,7 +752,7 @@ public:
         LatticeState st(std::move(basis), cfg.verify_unimodular);
 
         const size_t init_bits = st.max_basis_bit_length();
-        // Initial LLL uses 640-bit FloatMP whenever 2*bits exceeds safe __float128 range (>42 bits).
+        // Initial LLL uses 1280-bit FloatMP whenever 2*bits exceeds safe __float128 range (>42 bits).
         bool use_mp_initial = cfg.force_mp || (init_bits > 42);
         std::string backend_used;
 
@@ -688,7 +768,7 @@ public:
             if (!gso_mp.run_lll(st, 1, st.dim - 1, cfg.delta, cfg.eta, deep)) {
                 throw std::runtime_error("Linearly dependent basis detected in FloatMP GSO");
             }
-            backend_used = "float640";
+            backend_used = FloatTraits<FloatMP>::NAME;
         };
 
         if (cfg.mode == ReductionMode::LLL) {
@@ -701,7 +781,9 @@ public:
                 CholeskyGSO<__float128> gso128(st.dim);
                 if (gso128.run_lll(st, 1, st.dim - 1, cfg.delta, cfg.eta, true)) {
                     deep_ok = true;
-                    backend_used = (backend_used == "float640") ? "float640_to_float128" : "float128";
+                    backend_used = (backend_used == FloatTraits<FloatMP>::NAME)
+                                       ? (std::string(FloatTraits<FloatMP>::NAME) + "_to_float128")
+                                       : "float128";
                 }
             }
             if (!deep_ok) {
@@ -709,19 +791,21 @@ public:
                 if (!gso_mp.run_lll(st, 1, st.dim - 1, cfg.delta, cfg.eta, true)) {
                     throw std::runtime_error("DeepLLL failed in FloatMP GSO");
                 }
-                backend_used = "float640";
+                backend_used = FloatTraits<FloatMP>::NAME;
             }
         } else {
-            // Phase 1: Initial LLL with adaptive 640-bit precision when input has high bit width.
+            // Phase 1: Initial LLL with adaptive 1280-bit precision when input has high bit width.
             run_lll_adaptive(false);
 
-            // Phase 2: BKZ-beta tries fast __float128 GSO first; transparently escalates to 640-bit FloatMP on any cancellation.
+            // Phase 2: BKZ-beta tries fast __float128 GSO first; transparently escalates to 1280-bit FloatMP on any cancellation.
             bool bkz_ok = false;
             if (!cfg.force_mp) {
                 CholeskyGSO<__float128> gso128(st.dim);
                 if (gso128.run_bkz(st, cfg)) {
                     bkz_ok = true;
-                    backend_used = (backend_used == "float640") ? "float640_to_float128" : "float128";
+                    backend_used = (backend_used == FloatTraits<FloatMP>::NAME)
+                                       ? (std::string(FloatTraits<FloatMP>::NAME) + "_to_float128")
+                                       : "float128";
                 }
             }
             if (!bkz_ok) {
@@ -729,11 +813,11 @@ public:
                 if (!gso_mp.run_bkz(st, cfg)) {
                     throw std::runtime_error("BKZ failed in FloatMP GSO (singular basis)");
                 }
-                backend_used = "float640";
+                backend_used = FloatTraits<FloatMP>::NAME;
             }
         }
 
-        // Compute exact final GSO metrics in 640-bit FloatMP for guaranteed accuracy.
+        // Compute exact final GSO metrics directly in FloatMP log-space so >2^8192 norms never overflow.
         CholeskyGSO<FloatMP> final_gso(st.dim);
         if (!final_gso.update_to(st.dim - 1, st)) {
             throw std::runtime_error("Final FloatMP GSO failed");
@@ -747,50 +831,45 @@ public:
         stats.enum_nodes = st.enum_nodes;
 
         stats.gso_log_norms.resize(st.dim);
-        __float128 log_det_q = static_cast<__float128>(0.0);
+        double log_det = 0.0;
         for (int i = 0; i < st.dim; ++i) {
-            __float128 b_sq_q = final_gso.B_sq[i].to_float128();
-            __float128 ln_bi = static_cast<__float128>(0.5) * logq(b_sq_q);
-            stats.gso_log_norms[i] = static_cast<double>(ln_bi);
-            log_det_q += ln_bi;
+            const double ln_bi = 0.5 * final_gso.B_sq[i].ln_val();
+            stats.gso_log_norms[i] = ln_bi;
+            log_det += ln_bi;
         }
 
-        const __float128 dim_q = static_cast<__float128>(st.dim);
-        const __float128 b0_sq_q = st.G[0][0].to_float128();
-        const __float128 b0_norm_q = sqrtq(b0_sq_q);
-        const __float128 b0_ln_q = static_cast<__float128>(0.5) * logq(b0_sq_q);
+        constexpr double LN2 = 0.693147180559945309417232121458176568;
+        constexpr double TWO_PI_E = 17.079468445347134130927101736993;
+        const double dim_d = static_cast<double>(st.dim);
+        const double b0_log2_norm = 0.5 * st.G[0][0].approx_log2();
+        const double b0_ln = b0_log2_norm * LN2;
 
+        // Select shortest row using exact arbitrary-precision BigInt comparison.
         int best_idx = 0;
-        __float128 best_sq_q = b0_sq_q;
         for (int i = 1; i < st.dim; ++i) {
-            __float128 g_ii = st.G[i][i].to_float128();
-            if (g_ii < best_sq_q) {
-                best_sq_q = g_ii;
+            if (BigInt::cmp(st.G[i][i], st.G[best_idx][best_idx]) < 0) {
                 best_idx = i;
             }
         }
-        const __float128 shortest_norm_q = sqrtq(best_sq_q);
+        const double shortest_log2_norm = 0.5 * st.G[best_idx][best_idx].approx_log2();
+        const double shortest_ln = shortest_log2_norm * LN2;
 
-        stats.b0_norm = static_cast<double>(b0_norm_q);
-        stats.b0_log2_norm = static_cast<double>(b0_ln_q / logq(static_cast<__float128>(2.0)));
-        stats.shortest_norm = static_cast<double>(shortest_norm_q);
-        stats.shortest_log2_norm =
-            static_cast<double>(static_cast<__float128>(0.5) * log2q(best_sq_q));
+        stats.b0_norm = std::exp(b0_ln);
+        stats.b0_log2_norm = b0_log2_norm;
+        stats.shortest_norm = std::exp(shortest_ln);
+        stats.shortest_log2_norm = shortest_log2_norm;
         stats.shortest_row_index = best_idx;
-        stats.log_det = static_cast<double>(log_det_q);
+        stats.log_det = log_det;
 
-        const __float128 ln_det_root_d = log_det_q / dim_q;
-        stats.det_root_d = static_cast<double>(expq(ln_det_root_d));
+        const double ln_det_root_d = log_det / dim_d;
+        stats.det_root_d = std::exp(ln_det_root_d);
 
-        const __float128 pi_q = acosq(static_cast<__float128>(-1.0));
-        const __float128 two_pi_e =
-            static_cast<__float128>(2.0) * pi_q * expq(static_cast<__float128>(1.0));
-        const __float128 ln_gh = static_cast<__float128>(0.5) * logq(dim_q / two_pi_e) + ln_det_root_d;
-        stats.gaussian_heuristic = static_cast<double>(expq(ln_gh));
-        stats.gh_ratio = static_cast<double>(expq(b0_ln_q - ln_gh));
+        const double ln_gh = 0.5 * std::log(dim_d / TWO_PI_E) + ln_det_root_d;
+        stats.gaussian_heuristic = std::exp(ln_gh);
+        stats.gh_ratio = std::exp(b0_ln - ln_gh);
 
         // Root-Hermite factor delta_0 = (||b_0|| / det(L)^(1/d))^(1/d).
-        stats.root_hermite_factor = static_cast<double>(expq((b0_ln_q - ln_det_root_d) / dim_q));
+        stats.root_hermite_factor = std::exp((b0_ln - ln_det_root_d) / dim_d);
 
         if (cfg.verify_unimodular) {
             stats.verified_unimodular = st.verify_unimodular(orig_basis);

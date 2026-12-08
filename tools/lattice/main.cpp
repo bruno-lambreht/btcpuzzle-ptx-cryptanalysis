@@ -70,13 +70,23 @@ CliOptions parse_cli(int argc, char** argv) {
             }
         } else if (arg == "--delta") {
             opts.cfg.delta = std::stod(require_value(arg));
-            if (opts.cfg.delta <= 0.25 || opts.cfg.delta >= 1.0) {
-                throw std::invalid_argument("--delta must be in (0.25, 1.0)");
+            if (!std::isfinite(opts.cfg.delta) || opts.cfg.delta <= 0.25 || opts.cfg.delta >= 1.0) {
+                throw std::invalid_argument("--delta must be finite and in (0.25, 1.0)");
             }
         } else if (arg == "--max-tours") {
             opts.cfg.max_tours = std::stoi(require_value(arg));
+            if (opts.cfg.max_tours <= 0) {
+                throw std::invalid_argument("--max-tours must be >= 1");
+            }
         } else if (arg == "--max-nodes") {
-            opts.cfg.max_enum_nodes_per_block = std::stoull(require_value(arg));
+            std::string raw_nodes = require_value(arg);
+            if (raw_nodes.empty() || raw_nodes[0] == '-') {
+                throw std::invalid_argument("--max-nodes must be a positive integer");
+            }
+            opts.cfg.max_enum_nodes_per_block = std::stoull(raw_nodes);
+            if (opts.cfg.max_enum_nodes_per_block == 0ULL) {
+                throw std::invalid_argument("--max-nodes must be >= 1");
+            }
         } else if (arg == "--prune") {
             opts.cfg.prune = true;
         } else if (arg == "--verify") {
@@ -218,6 +228,9 @@ void emit_json(const ReductionConfig& cfg,
 
 BigInt random_bigint_bits(std::mt19937_64& rng, int bits) {
     BigInt out;
+    if (bits <= 0) {
+        return out;
+    }
     int words = (bits + 31) / 32;
     out.limbs.resize(words);
     for (int w = 0; w < words; ++w) {
@@ -285,7 +298,7 @@ int run_selftest() {
                   << "\n";
         return 1;
     }
-    // Check 640-bit cancellation test: (a^2 + 1) - a^2 == 1
+    // Check 1280-bit cancellation test: (a^2 + 1) - a^2 == 1 and Sterbenz 2^1280 - (2^1280 - 1) == 1
     BigInt a_sq = a * a;
     BigInt a_sq_p1 = a_sq + BigInt(1);
     FloatMP diff_mp = FloatMP::from_bigint(a_sq_p1) - FloatMP::from_bigint(a_sq);
@@ -294,7 +307,44 @@ int run_selftest() {
                   << diff_mp.to_double() << "\n";
         return 1;
     }
-    std::cout << "[PASS] BigInt 256-bit exact & FloatMP 640-bit cancellation (512-bit dynamic range)\n";
+    FloatMP two_pow_mp = FloatMP::from_int64(1);
+    two_pow_mp.exp = FloatMP::BITS + 1;
+    FloatMP one_mp = FloatMP::from_int64(1);
+    FloatMP two_pow_minus_1 = two_pow_mp - one_mp;
+    FloatMP sterbenz = two_pow_mp - two_pow_minus_1;
+    if (std::fabs(sterbenz.to_double() - 1.0) > 1e-12) {
+        std::cerr << "SELFTEST FAIL: FloatMP Sterbenz guard-bit subtraction failed: "
+                  << sterbenz.to_double() << "\n";
+        return 1;
+    }
+    // High-cancellation rank-2 basis (>760-bit cancellation) and extreme >2^8200 NaN/Inf escalation guard
+    BigInt pow385(1);
+    pow385.limbs.assign(13, 0U);
+    pow385.limbs[12] = 2U;  // 2^385
+    BigInt big_v = pow385 + BigInt(7);
+    BigMatrix cancel_basis = {{big_v, BigInt(0)}, {big_v, BigInt(1)}};
+    ReductionConfig cfg_cancel;
+    cfg_cancel.mode = ReductionMode::BKZ;
+    cfg_cancel.beta = 2;
+    cfg_cancel.verify_unimodular = true;
+    ReductionStats s_cancel = LatticeReducer::reduce(cancel_basis, cfg_cancel);
+    if (!s_cancel.verified_unimodular || std::fabs(s_cancel.b0_norm - 1.0) > 1e-9) {
+        std::cerr << "SELFTEST FAIL: 770-bit cancellation unimodular reduction failed (b0="
+                  << s_cancel.b0_norm << ")\n";
+        return 1;
+    }
+    BigInt pow8200(1);
+    pow8200.limbs.assign(257, 0U);
+    pow8200.limbs[256] = 256U;  // 2^8200
+    BigInt huge_v = pow8200 + BigInt(7);
+    BigMatrix huge_basis = {{huge_v, BigInt(0)}, {huge_v, BigInt(1)}};
+    ReductionStats s_huge = LatticeReducer::reduce(huge_basis, cfg_cancel);
+    if (!s_huge.verified_unimodular || !std::isfinite(s_huge.b0_log2_norm) ||
+        !std::isfinite(s_huge.gh_ratio)) {
+        std::cerr << "SELFTEST FAIL: >2^8200 NaN/Inf escalation or log-metric test failed\n";
+        return 1;
+    }
+    std::cout << "[PASS] BigInt 256-bit, FloatMP 1280-bit Sterbenz, 770-bit cancellation & >2^8200 escalation\n";
 
     // 2. Benchmark & unimodularity verification on d=40, 60, 82 (both q-ary HNP & high-bit knapsack)
     struct BenchCase {

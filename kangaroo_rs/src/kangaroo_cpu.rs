@@ -38,10 +38,16 @@ pub fn solve_cpu(
     mode: KangarooMode,
     dp_bits_override: Option<u32>,
 ) -> Result<SolveMetrics, String> {
-    let range_width = range_end - range_start + 1;
+    if range_end < range_start {
+        return Err("Invalid range: range_end < range_start".to_string());
+    }
+    let range_width = range_end.saturating_sub(range_start).saturating_add(1);
     let num_threads = rayon::current_num_threads().max(1);
     let num_kangaroos = num_threads * CPU_BATCH_SIZE;
     let dp_bits = dp_bits_override.unwrap_or_else(|| choose_dp_bits(bits, num_kangaroos));
+    if dp_bits == 0 || dp_bits > 63 {
+        return Err(format!("Invalid CPU dp_bits={dp_bits} (expected 1..=63)"));
+    }
     let dp_mask: u64 = (1u64 << dp_bits) - 1;
 
     let jump_table = JumpTable::build(range_width, num_kangaroos, mode);
@@ -94,7 +100,7 @@ pub fn solve_cpu(
                 for i in 0..count {
                     let j_idx = jump_indices[i];
                     let jump_point = &jump_table.points[j_idx];
-                    let mut next_point = if dx_values[i].is_zero() {
+                    let mut next_point = if batch[i].point.infinity || dx_values[i].is_zero() {
                         batch[i].point.add(jump_point)
                     } else {
                         batch[i].point.add_with_inv_dx(jump_point, &dx_values[i])

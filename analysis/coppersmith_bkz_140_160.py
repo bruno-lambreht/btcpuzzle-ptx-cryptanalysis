@@ -28,12 +28,12 @@ from analysis.secp256k1_verify import (
     SECP256K1_PRIME,
 )
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 LOGGER = logging.getLogger("coppersmith_bkz_140_160")
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DATASET_PATH = PROJECT_ROOT / "data" / "puzzles_verified.json"
-DEFAULT_ENGINE_PATH = PROJECT_ROOT / "tools" / "lattice" / "bkz_engine.exe"
+DEFAULT_ENGINE_BINARY_NAME = "bkz_engine.exe" if sys.platform == "win32" else "bkz_engine"
+DEFAULT_ENGINE_PATH = PROJECT_ROOT / "tools" / "lattice" / DEFAULT_ENGINE_BINARY_NAME
 DEFAULT_ENV_PATH = PROJECT_ROOT / ".env"
 REPORT_JSON_PATH = PROJECT_ROOT / "reports" / "coppersmith_bkz_140_160.json"
 REPORT_MD_PATH = PROJECT_ROOT / "reports" / "coppersmith_bkz_140_160.md"
@@ -83,6 +83,7 @@ CROSS_PUBKEY_NULL_TRIALS = 15
 CROSS_PUBKEY_RNG_SEED = 2026140160
 ANOMALY_PVALUE_THRESHOLD = 0.01
 ANOMALY_LOG2_RATIO_THRESHOLD = -1.0
+ANOMALY_ZSCORE_THRESHOLD = -4.0
 
 BSGS_BABY_BITS = 12
 BSGS_BABY_SIZE = 1 << BSGS_BABY_BITS
@@ -342,6 +343,10 @@ async def run_bkz_engine(
                 len(basis),
             )
             raise RuntimeError(f"Lattice engine timeout (mode={mode}, dim={len(basis)})") from exc
+        except asyncio.CancelledError:
+            proc.kill()
+            await proc.wait()
+            raise
 
         if proc.returncode != 0:
             err_text = stderr_bytes.decode("utf-8", errors="replace").strip()
@@ -538,10 +543,12 @@ def find_exact_integer_roots_in_interval(
             continue
         fc = [int(v) % q for v in fac.all_coeffs()]
         rem = (-fc[1] * pow(fc[0], -1, q)) % q
-        # Check both non-negative and negative representatives inside [lo, hi]
-        for cand in (rem, rem - q):
-            if lo <= cand <= hi and _eval_int_poly_horner(coeffs, cand) == 0:
+        # Check every representative congruent to rem (mod q) inside [lo, hi]
+        cand = lo + ((rem - lo) % q)
+        while cand <= hi:
+            if _eval_int_poly_horner(coeffs, cand) == 0:
                 roots.add(cand)
+            cand += q
     return sorted(roots), q
 
 
@@ -948,6 +955,10 @@ def _summarize_log2_calibration(obs_log2: float, null_log2s: list[float]) -> dic
     emp_p = (count_le + 1) / (len(null_log2s) + 1)
     log2_diff = obs_log2 - null_mean
     z_score = log2_diff / null_std if null_std > 0 else 0.0
+    is_tail_extreme = (
+        emp_p < ANOMALY_PVALUE_THRESHOLD
+        or (count_le == 0 and z_score <= ANOMALY_ZSCORE_THRESHOLD)
+    )
     return {
         "observed_log2_norm": round(obs_log2, 4),
         "null_trials": len(null_log2s),
@@ -959,7 +970,7 @@ def _summarize_log2_calibration(obs_log2: float, null_log2s: list[float]) -> dic
         "norm_ratio_vs_null_geom_mean": round(2.0 ** log2_diff, 4),
         "z_score": round(z_score, 4),
         "empirical_pvalue": round(emp_p, 4),
-        "anomalous": bool(emp_p < ANOMALY_PVALUE_THRESHOLD and log2_diff < ANOMALY_LOG2_RATIO_THRESHOLD),
+        "anomalous": bool(is_tail_extreme and log2_diff < ANOMALY_LOG2_RATIO_THRESHOLD),
     }
 
 
@@ -1173,6 +1184,7 @@ def _batch_bsgs_signed(
             inv_acc = (inv_acc * dx) % P_MPZ
 
         found_labels: set[str] = set()
+        retired_indices: set[int] = set()
         for idx, st in enumerate(active):
             label, r_orig, cx, cy, direction = st
             sx, sy = (nsg_x, nsg_y) if direction == -1 else (sg_x, sg_y)
@@ -1183,11 +1195,14 @@ def _batch_bsgs_signed(
                     if abs(cand) <= max_delta:
                         hits[label] = cand
                         found_labels.add(label)
+                    else:
+                        retired_indices.add(idx)
                     continue
                 nx, ny = nxt
             else:
                 inv_dx = invs[idx]
-                assert inv_dx is not None
+                if inv_dx is None:
+                    raise RuntimeError("Missing batch inverse for non-zero dx in BSGS")
                 slope = ((sy - cy) * inv_dx) % P_MPZ
                 nx = (slope * slope - cx - sx) % P_MPZ
                 ny = (slope * (cx - nx) - cy) % P_MPZ
@@ -1202,8 +1217,12 @@ def _batch_bsgs_signed(
                         found_labels.add(label)
                         break
 
-        if found_labels:
-            active = [st for st in active if st[0] not in found_labels]
+        if found_labels or retired_indices:
+            active = [
+                st
+                for idx, st in enumerate(active)
+                if idx not in retired_indices and st[0] not in found_labels
+            ]
 
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
     return hits, elapsed_ms, batch_inversions
@@ -1326,21 +1345,25 @@ def run_differential_bsgs_attack(targets: dict[int, TargetPubkey]) -> dict[str, 
                 "multiplier": spec["multiplier"],
                 "glv_map": spec["glv_map"],
                 "bsgs_hit_delta": hits.get(lbl),
+                "is_infinity": r_pt is None,
                 "x_R_hex": f"{x_int:064x}",
                 "x_R_bit_length": bit_len,
                 "x_R_hamming_weight": hw,
             }
         )
 
+    valid_records = [r for r in records_out if not r["is_infinity"]]
     n_valid = len(hamming_weights)
+    if n_valid == 0:
+        raise RuntimeError("No non-infinity differential target points available for BSGS audit")
     hw_mean = statistics.fmean(hamming_weights)
     hw_std = statistics.stdev(hamming_weights) if n_valid > 1 else 0.0
     hw_mean_z = (hw_mean - COORD_EXPECTED_HAMMING) / (COORD_HAMMING_STD / math.sqrt(n_valid))
     hw_mean_p = float(2.0 * stats.norm.sf(abs(hw_mean_z)))
 
-    min_hw_rec = min(records_out, key=lambda r: r["x_R_hamming_weight"])
-    max_hw_rec = max(records_out, key=lambda r: r["x_R_hamming_weight"])
-    min_bl_rec = min(records_out, key=lambda r: r["x_R_bit_length"])
+    min_hw_rec = min(valid_records, key=lambda r: r["x_R_hamming_weight"])
+    max_hw_rec = max(valid_records, key=lambda r: r["x_R_hamming_weight"])
+    min_bl_rec = min(valid_records, key=lambda r: r["x_R_bit_length"])
 
     min_hw_p = float(stats.binomtest(min_hw_rec["x_R_hamming_weight"], COORD_BITS, 0.5).pvalue)
     max_hw_p = float(stats.binomtest(max_hw_rec["x_R_hamming_weight"], COORD_BITS, 0.5).pvalue)
@@ -1625,6 +1648,7 @@ async def run_full_audit() -> dict[str, Any]:
 
 
 def main() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
     asyncio.run(run_full_audit())
 
 

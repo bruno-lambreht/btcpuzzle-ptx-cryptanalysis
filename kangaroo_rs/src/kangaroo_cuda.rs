@@ -50,6 +50,7 @@ type CuDeviceGetFn = unsafe extern "C" fn(*mut i32, i32) -> i32;
 type CuDeviceGetNameFn = unsafe extern "C" fn(*mut u8, i32, i32) -> i32;
 type CuDeviceGetAttributeFn = unsafe extern "C" fn(*mut i32, i32, i32) -> i32;
 type CuCtxCreateFn = unsafe extern "C" fn(*mut *mut c_void, u32, i32) -> i32;
+type CuCtxSetCurrentFn = unsafe extern "C" fn(*mut c_void) -> i32;
 type CuCtxDestroyFn = unsafe extern "C" fn(*mut c_void) -> i32;
 type CuModuleLoadDataExFn =
     unsafe extern "C" fn(*mut *mut c_void, *const c_void, u32, *mut u32, *mut *mut c_void) -> i32;
@@ -84,6 +85,7 @@ pub(crate) struct CudaApi {
     pub(crate) cu_device_get_name: CuDeviceGetNameFn,
     pub(crate) cu_device_get_attribute: CuDeviceGetAttributeFn,
     pub(crate) cu_ctx_create: CuCtxCreateFn,
+    pub(crate) cu_ctx_set_current: CuCtxSetCurrentFn,
     pub(crate) cu_ctx_destroy: CuCtxDestroyFn,
     pub(crate) cu_module_load_data_ex: CuModuleLoadDataExFn,
     pub(crate) cu_module_unload: CuModuleUnloadFn,
@@ -118,6 +120,8 @@ impl CudaApi {
             let cu_device_get_attribute: CuDeviceGetAttributeFn =
                 std::mem::transmute(load_sym(b"cuDeviceGetAttribute\0")?);
             let cu_ctx_create: CuCtxCreateFn = std::mem::transmute(load_sym(b"cuCtxCreate_v2\0")?);
+            let cu_ctx_set_current: CuCtxSetCurrentFn =
+                std::mem::transmute(load_sym(b"cuCtxSetCurrent\0")?);
             let cu_ctx_destroy: CuCtxDestroyFn =
                 std::mem::transmute(load_sym(b"cuCtxDestroy_v2\0")?);
             let cu_module_load_data_ex: CuModuleLoadDataExFn =
@@ -149,6 +153,7 @@ impl CudaApi {
                 cu_device_get_name,
                 cu_device_get_attribute,
                 cu_ctx_create,
+                cu_ctx_set_current,
                 cu_ctx_destroy,
                 cu_module_load_data_ex,
                 cu_module_unload,
@@ -253,6 +258,12 @@ impl<'a> DeviceBuffer<'a> {
     }
 
     pub(crate) fn zero_u32(&self, count: usize) -> Result<(), String> {
+        let byte_len = count
+            .checked_mul(4)
+            .ok_or_else(|| format!("zero_u32 byte length overflow for count={count}"))?;
+        if byte_len > self.bytes {
+            return Err(format!("zero_u32 overflow: {byte_len} > {}", self.bytes));
+        }
         let rc = unsafe { (self.api.cu_memset_d32)(self.ptr, 0, count) };
         check_cu(rc, "cuMemsetD32_v2")
     }
@@ -359,8 +370,15 @@ impl CudaKangarooEngine {
         check_cu(unsafe { (api.cu_ctx_create)(&mut ctx, 0, dev) }, "cuCtxCreate_v2")?;
 
         let ptx_source = crate::ptx_gen::generate_inline_ptx();
-        let ptx_cstr = CString::new(ptx_source)
-            .map_err(|e| format!("Invalid PTX string (interior NUL): {e}"))?;
+        let ptx_cstr = match CString::new(ptx_source) {
+            Ok(s) => s,
+            Err(e) => {
+                unsafe {
+                    let _ = (api.cu_ctx_destroy)(ctx);
+                }
+                return Err(format!("Invalid PTX string (interior NUL): {e}"));
+            }
+        };
 
         let mut info_log = vec![0u8; JIT_LOG_CAPACITY];
         let mut err_log = vec![0u8; JIT_LOG_CAPACITY];
@@ -454,6 +472,13 @@ impl CudaKangarooEngine {
         })
     }
 
+    fn bind_ctx(&self) -> Result<(), String> {
+        check_cu(
+            unsafe { (self.api.cu_ctx_set_current)(self.ctx) },
+            "cuCtxSetCurrent(CudaKangarooEngine)",
+        )
+    }
+
     pub fn solve(
         &self,
         bits: u32,
@@ -463,12 +488,19 @@ impl CudaKangarooEngine {
         mode: KangarooMode,
         dp_bits_override: Option<u32>,
     ) -> Result<SolveMetrics, String> {
+        self.bind_ctx()?;
+        if range_end < range_start {
+            return Err("Invalid range: range_end < range_start".to_string());
+        }
         let (num_blocks, batch_per_thread, steps_per_dispatch, auto_dp_bits) =
             choose_cuda_launch_geometry(bits);
         let num_threads = num_blocks * CUDA_BLOCK_SIZE;
         let num_kangaroos = (num_threads * batch_per_thread) as usize;
-        let range_width = range_end - range_start + 1;
+        let range_width = range_end.saturating_sub(range_start).saturating_add(1);
         let dp_bits = dp_bits_override.unwrap_or(auto_dp_bits);
+        if dp_bits == 0 || dp_bits > 32 {
+            return Err(format!("Invalid CUDA dp_bits={dp_bits} (expected 1..=32)"));
+        }
         let dp_mask: u32 = ((1u64 << dp_bits) - 1) as u32;
 
         let is_sota = mode == KangarooMode::SotaEquivalence;
@@ -652,11 +684,33 @@ impl CudaKangarooEngine {
         prebuilt_jumps: Option<&JumpTable>,
         geom_override: Option<(u32, u32, u32, u32)>,
     ) -> Result<SolveMetrics, String> {
+        self.bind_ctx()?;
+        if range_end < range_start {
+            return Err("Invalid range: range_end < range_start".to_string());
+        }
+        if !cfg.stored_jumps.is_power_of_two() || cfg.stored_jumps < 2 {
+            return Err(format!(
+                "stored_jumps={} must be a power of two >= 2",
+                cfg.stored_jumps
+            ));
+        }
+        if !cfg.use_stateless_v2 && (cfg.stored_jumps > SOTA_JUMP_TABLE_SIZE || cfg.virtual_sym_jumps) {
+            return Err(format!(
+                "Stateful v1 kernel supports at most {SOTA_JUMP_TABLE_SIZE} non-virtual jumps (got stored_jumps={}, virtual_sym={})",
+                cfg.stored_jumps, cfg.virtual_sym_jumps
+            ));
+        }
         let (num_blocks, batch_per_thread, steps_per_dispatch, dp_bits) =
             geom_override.unwrap_or_else(|| choose_cuda_launch_geometry(bits));
+        if num_blocks == 0 || batch_per_thread == 0 || steps_per_dispatch == 0 {
+            return Err("Launch geometry blocks, batch_per_thread, and steps_per_dispatch must be > 0".to_string());
+        }
+        if dp_bits == 0 || dp_bits > 32 {
+            return Err(format!("Invalid CUDA dp_bits={dp_bits} (expected 1..=32)"));
+        }
         let num_threads = num_blocks * CUDA_BLOCK_SIZE;
         let num_kangaroos = (num_threads * batch_per_thread) as usize;
-        let range_width = range_end - range_start + 1;
+        let range_width = range_end.saturating_sub(range_start).saturating_add(1);
         let dp_mask: u32 = ((1u64 << dp_bits) - 1) as u32;
 
         let owned_table;
@@ -667,6 +721,14 @@ impl CudaKangarooEngine {
                 &owned_table
             }
         };
+        if jump_table.distances.len() != cfg.stored_jumps || jump_table.points.len() != cfg.stored_jumps {
+            return Err(format!(
+                "Prebuilt jump table size mismatch: distances={} points={} expected={}",
+                jump_table.distances.len(),
+                jump_table.points.len(),
+                cfg.stored_jumps
+            ));
+        }
         let initial = build_sota_kangaroos_configured(
             range_start,
             range_end,
@@ -917,6 +979,13 @@ impl CudaKangarooEngine {
         stored_jumps: usize,
         virtual_sym: bool,
     ) -> Result<(u64, f64, f64), String> {
+        self.bind_ctx()?;
+        if num_blocks == 0 || batch_per_thread == 0 || steps_per_dispatch == 0 || dispatches == 0 {
+            return Err("Benchmark geometry parameters must be > 0".to_string());
+        }
+        if !stored_jumps.is_power_of_two() || stored_jumps < 2 {
+            return Err(format!("stored_jumps={stored_jumps} must be a power of two >= 2"));
+        }
         let num_threads = num_blocks * CUDA_BLOCK_SIZE;
         let num_kangaroos = (num_threads * batch_per_thread) as usize;
         let range_start = 1u128 << 63;
@@ -1071,6 +1140,10 @@ impl CudaKangarooEngine {
     }
 
     pub fn benchmark_alu_ceiling(&self, num_blocks: u32, batch: u32, steps: u32) -> Result<f64, String> {
+        self.bind_ctx()?;
+        if num_blocks == 0 || batch == 0 || steps == 0 {
+            return Err("ALU benchmark parameters must be > 0".to_string());
+        }
         let mut func: *mut c_void = ptr::null_mut();
         let name = b"bench_alu_ceiling\0";
         check_cu(
@@ -1110,7 +1183,7 @@ impl CudaKangarooEngine {
         check_cu(unsafe { (self.api.cu_ctx_synchronize)() }, "alu bench sync")?;
         let elapsed = started.elapsed().as_secs_f64();
         let total_ops = (num_threads as u64) * (batch as u64) * (steps as u64) * 4;
-        Ok((total_ops as f64) / elapsed)
+        Ok((total_ops as f64) / elapsed.max(1e-9))
     }
 
     pub fn benchmark_throughput(
@@ -1120,6 +1193,10 @@ impl CudaKangarooEngine {
         steps_per_dispatch: u32,
         dispatches: u32,
     ) -> Result<(String, u64, f64, f64), String> {
+        self.bind_ctx()?;
+        if num_blocks == 0 || batch_per_thread == 0 || steps_per_dispatch == 0 || dispatches == 0 {
+            return Err("Throughput benchmark parameters must be > 0".to_string());
+        }
         let num_threads = num_blocks * CUDA_BLOCK_SIZE;
         let num_kangaroos = (num_threads * batch_per_thread) as usize;
         let range_start = 1u128 << 59;
@@ -1250,11 +1327,17 @@ impl CudaKangarooEngine {
         check_cu(unsafe { (self.api.cu_ctx_synchronize)() }, "bench sync")?;
         let elapsed = started.elapsed().as_secs_f64();
         let total_ops = (num_kangaroos as u64) * (steps_per_dispatch as u64) * (dispatches as u64);
-        Ok((self.device_name.clone(), total_ops, elapsed, (total_ops as f64) / elapsed))
+        Ok((
+            self.device_name.clone(),
+            total_ops,
+            elapsed,
+            (total_ops as f64) / elapsed.max(1e-9),
+        ))
     }
 
     #[cfg(test)]
     fn verify_field_ops_against_cpu(&self) -> Result<(), String> {
+        self.bind_ctx()?;
         use crate::field::{FieldElement, SECP256K1_P};
         use crate::kangaroo_common::splitmix64;
 

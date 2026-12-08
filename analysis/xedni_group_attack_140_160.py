@@ -220,12 +220,18 @@ async def query_pari_version(gp_binary: Path) -> str:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
+    except OSError as exc:
+        LOGGER.error("Failed to spawn PARI/GP binary %s: %s", gp_binary, exc)
+        raise
+    try:
         stdout_bytes, stderr_bytes = await asyncio.wait_for(
             proc.communicate(),
             timeout=GP_VERSION_TIMEOUT_SECONDS,
         )
-    except (OSError, asyncio.TimeoutError) as exc:
-        LOGGER.error("Failed to query PARI/GP version from %s: %s", gp_binary, exc)
+    except (asyncio.TimeoutError, asyncio.CancelledError) as exc:
+        proc.kill()
+        await proc.wait()
+        LOGGER.error("PARI/GP --version interrupted/timed out for %s: %s", gp_binary, exc)
         raise
 
     stdout_text = stdout_bytes.decode("utf-8", errors="replace").strip()
@@ -276,12 +282,18 @@ async def execute_pari_xedni_script(
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
+    except OSError as exc:
+        LOGGER.error("Failed to spawn PARI/GP binary %s: %s", gp_binary, exc)
+        raise
+    try:
         stdout_bytes, stderr_bytes = await asyncio.wait_for(
             proc.communicate(stdin_payload.encode("utf-8")),
             timeout=GP_SUBPROCESS_TIMEOUT_SECONDS,
         )
-    except (OSError, asyncio.TimeoutError) as exc:
-        LOGGER.error("PARI/GP subprocess execution failed for %s: %s", gp_script_path, exc)
+    except (asyncio.TimeoutError, asyncio.CancelledError) as exc:
+        proc.kill()
+        await proc.wait()
+        LOGGER.error("PARI/GP subprocess interrupted/timed out for %s: %s", gp_script_path, exc)
         raise
 
     wall_seconds = time.perf_counter() - t_start
@@ -297,9 +309,16 @@ async def execute_pari_xedni_script(
         )
         raise RuntimeError(f"PARI/GP failed with rc={proc.returncode}: {stderr_text.strip()}")
 
-    if "***" in stderr_text and "Warning: increasing stack size" not in stderr_text:
-        LOGGER.error("PARI/GP emitted runtime error on stderr: %s", stderr_text.strip())
-        raise RuntimeError(f"PARI/GP runtime error: {stderr_text.strip()}")
+    non_warning_err_lines = [
+        ln for ln in stderr_text.splitlines() if "***" in ln and "Warning:" not in ln
+    ]
+    non_warning_out_lines = [
+        ln for ln in stdout_text.splitlines() if "***" in ln and "Warning:" not in ln
+    ]
+    if non_warning_err_lines or non_warning_out_lines:
+        detail = "\n".join(non_warning_err_lines + non_warning_out_lines)
+        LOGGER.error("PARI/GP emitted runtime error: %s", detail)
+        raise RuntimeError(f"PARI/GP runtime error: {detail}")
 
     return stdout_text, stderr_text, wall_seconds
 

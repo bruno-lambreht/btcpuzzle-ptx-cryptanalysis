@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -32,13 +33,21 @@ class AppConfig:
 
 def load_config() -> AppConfig:
     load_dotenv(PROJECT_ROOT / ".env")
-    puzzle_source_url = os.getenv("PUZZLE_DATA_SOURCE_URL", DEFAULT_PUZZLE_SOURCE_URL).rstrip("/")
-    timeout_raw = os.getenv("HTTP_TIMEOUT_SECONDS", str(DEFAULT_HTTP_TIMEOUT_SECONDS))
+    puzzle_source_url = (
+        os.getenv("PUZZLE_DATA_SOURCE_URL") or DEFAULT_PUZZLE_SOURCE_URL
+    ).strip().rstrip("/")
+    timeout_raw = (
+        os.getenv("HTTP_TIMEOUT_SECONDS") or str(DEFAULT_HTTP_TIMEOUT_SECONDS)
+    ).strip()
     try:
         http_timeout_seconds = float(timeout_raw)
     except ValueError as exc:
         raise ValueError(f"Invalid HTTP_TIMEOUT_SECONDS value: {timeout_raw!r}") from exc
-    http_user_agent = os.getenv("HTTP_USER_AGENT", DEFAULT_HTTP_USER_AGENT)
+    if not math.isfinite(http_timeout_seconds) or http_timeout_seconds <= 0.0:
+        raise ValueError(
+            f"HTTP_TIMEOUT_SECONDS must be finite and positive, got {http_timeout_seconds!r}"
+        )
+    http_user_agent = (os.getenv("HTTP_USER_AGENT") or DEFAULT_HTTP_USER_AGENT).strip()
     return AppConfig(
         puzzle_source_url=puzzle_source_url,
         http_timeout_seconds=http_timeout_seconds,

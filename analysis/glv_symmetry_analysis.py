@@ -121,6 +121,8 @@ def decompress_compressed_pubkey(pubkey_hex: str) -> tuple[int, int]:
     if len(raw) != COMPRESSED_PUBKEY_BYTES or raw[0] not in (COMPRESSED_EVEN_PREFIX, COMPRESSED_ODD_PREFIX):
         raise ValueError(f"Invalid compressed secp256k1 pubkey: {pubkey_hex!r}")
     x_coord = int.from_bytes(raw[1:], "big")
+    if x_coord >= SECP256K1_PRIME:
+        raise ValueError(f"Point x={hex(x_coord)} >= secp256k1 prime")
     rhs = (pow(x_coord, 3, SECP256K1_PRIME) + SECP256K1_CURVE_B) % SECP256K1_PRIME
     y_coord = pow(rhs, (SECP256K1_PRIME + 1) // 4, SECP256K1_PRIME)
     if pow(y_coord, 2, SECP256K1_PRIME) != rhs:
@@ -1152,8 +1154,8 @@ def _sim_multi_target_batch(num_targets: int, seed: int) -> tuple[int, bool]:
 
     def mark_component_solved(root_id: int, root_k_val: int) -> None:
         nonlocal solved_count
-        if solved_val[root_id] is not None:
-            return
+        # Do not return early if root_id is already solved: newly merged child components
+        # attached to an already-solved root must still be propagated and marked solved.
         for idx in range(num_targets):
             if solved_val[idx] is not None:
                 continue
@@ -1388,7 +1390,9 @@ def simulate_multi_target_kangaroo() -> dict[str, Any]:
             ops, ok = _sim_multi_target_batch(m_count, 5000 + m_count * 100 + trial)
             if ok:
                 batch_solved += 1
-            batch_ops.append(ops / SIM_SQRT_N)
+                batch_ops.append(ops / SIM_SQRT_N)
+        if not batch_ops:
+            raise RuntimeError(f"Multi-target simulation solved 0/{SIM_TRIALS} trials for M={m_count}")
         mean_total_c = statistics.mean(batch_ops)
         per_key_c = mean_total_c / m_count
         if baseline_per_key_c is None:
@@ -1582,13 +1586,13 @@ def render_markdown_report(audit: dict[str, Any]) -> str:
             f"## 4. Multi-Target Simultaneous Kangaroo ($M \\in \\{{1, 2, 4, 5, 16\\}}$, $N = 2^{{{SIM_INTERVAL_BITS}}}$, {SIM_TRIALS} Trials)",
             "",
             "### A. Batching $M$ Independent Same-Range Targets (Shared Tame + Wild–Wild Union-Find)",
-            "| Targets $M$ | Total Ops / $\\sqrt{N}$ | Amortized Per Key / $\\sqrt{N}$ | Empirical Per-Key Speedup | Two-Phase Theory ($\\frac{\\sqrt{\\pi}}{2}\\sqrt{M}$) | Kuhn–Struik Bound ($\\sqrt{M}$) |",
-            "|---:|---:|---:|---:|---:|---:|",
+            "| Targets $M$ | Solved | Total Ops / $\\sqrt{N}$ | Amortized Per Key / $\\sqrt{N}$ | Empirical Per-Key Speedup | Two-Phase Theory ($\\frac{\\sqrt{\\pi}}{2}\\sqrt{M}$) | Kuhn–Struik Bound ($\\sqrt{M}$) |",
+            "|---:|---:|---:|---:|---:|---:|---:|",
         ]
     )
     for row in mt["same_range_batch_scaling"]:
         lines.append(
-            f"| {row['targets_m']} | {row['mean_total_ops_over_sqrt_n']:.3f} | **{row['amortized_per_key_c']:.3f}** "
+            f"| {row['targets_m']} | {row['all_solved_trials']}/{row['trials']} | {row['mean_total_ops_over_sqrt_n']:.3f} | **{row['amortized_per_key_c']:.3f}** "
             f"| **{row['empirical_speedup_per_key']:.2f}×** | {row['theoretical_two_phase_speedup']:.2f}× | {row['theoretical_sqrt_m_speedup']:.2f}× |"
         )
 
