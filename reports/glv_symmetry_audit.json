@@ -1,5 +1,5 @@
 {
-  "generated_utc": "2026-12-06T21:24:56Z",
+  "generated_utc": "2026-12-08T19:17:30Z",
   "endomorphism_verification": {
     "beta_hex": "0x7ae96a2b657c07106e64479eac3434e99cf0497512f58995c1396c28719501ee",
     "lambda_hex": "0x5363ad4cc05c30e0a5261c028812645a122e22ea20816678df02967c1b23bd72",
@@ -1640,7 +1640,7 @@
       {
         "targets_m": 2,
         "trials": 30,
-        "all_solved_trials": 29,
+        "all_solved_trials": 30,
         "mean_total_ops_over_sqrt_n": 2.1604,
         "median_total_ops_over_sqrt_n": 2.0195,
         "amortized_per_key_c": 1.0802,
@@ -1651,8 +1651,8 @@
       {
         "targets_m": 4,
         "trials": 30,
-        "all_solved_trials": 19,
-        "mean_total_ops_over_sqrt_n": 2.9551,
+        "all_solved_trials": 30,
+        "mean_total_ops_over_sqrt_n": 2.955,
         "median_total_ops_over_sqrt_n": 2.8037,
         "amortized_per_key_c": 0.7388,
         "empirical_speedup_per_key": 1.6956,
@@ -1662,7 +1662,7 @@
       {
         "targets_m": 5,
         "trials": 30,
-        "all_solved_trials": 20,
+        "all_solved_trials": 30,
         "mean_total_ops_over_sqrt_n": 3.2274,
         "median_total_ops_over_sqrt_n": 3.1636,
         "amortized_per_key_c": 0.6455,
@@ -1673,7 +1673,7 @@
       {
         "targets_m": 16,
         "trials": 30,
-        "all_solved_trials": 5,
+        "all_solved_trials": 30,
         "mean_total_ops_over_sqrt_n": 5.7544,
         "median_total_ops_over_sqrt_n": 5.6982,
         "amortized_per_key_c": 0.3596,

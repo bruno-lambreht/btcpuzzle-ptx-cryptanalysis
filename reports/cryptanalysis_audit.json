@@ -152,9 +152,9 @@
   "lattice_lll": {
     "normalized_relation_59_70": {
       "dimension": 12,
-      "shortest_vector_norm": 41.701318923986086,
+      "shortest_vector_norm": 44.67661580737735,
       "gaussian_heuristic": 36.33886054319218,
-      "ratio_to_gaussian_heuristic": 1.1475681488256935,
+      "ratio_to_gaussian_heuristic": 1.2294445984148281,
       "anomalous_short_relation": false
     },
     "aligned_relation_five_step_75_130": {

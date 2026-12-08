@@ -1,6 +1,6 @@
 # GLV Endomorphism, Symmetry & Multi-Target Kangaroo Cryptanalysis — Bitcoin Puzzle
 
-Generated UTC: `2026-12-06T21:24:56Z`
+Generated UTC: `2026-12-08T19:17:30Z`
 
 ## 1. Exact secp256k1 GLV Endomorphism Verification
 - $\beta = \texttt{0x7ae96a2b657c07106e64479eac3434e99cf0497512f58995c1396c28719501ee}$ (`beta^3 mod p == 1`: `True`, `beta^2 + beta + 1 == 0 mod p`: `True`)
@@ -101,13 +101,13 @@ Generated UTC: `2026-12-06T21:24:56Z`
 ## 4. Multi-Target Simultaneous Kangaroo ($M \in \{1, 2, 4, 5, 16\}$, $N = 2^{20}$, 30 Trials)
 
 ### A. Batching $M$ Independent Same-Range Targets (Shared Tame + Wild–Wild Union-Find)
-| Targets $M$ | Total Ops / $\sqrt{N}$ | Amortized Per Key / $\sqrt{N}$ | Empirical Per-Key Speedup | Two-Phase Theory ($\frac{\sqrt{\pi}}{2}\sqrt{M}$) | Kuhn–Struik Bound ($\sqrt{M}$) |
-|---:|---:|---:|---:|---:|---:|
-| 1 | 1.253 | **1.253** | **1.00×** | 1.00× | 1.00× |
-| 2 | 2.160 | **1.080** | **1.16×** | 1.25× | 1.41× |
-| 4 | 2.955 | **0.739** | **1.70×** | 1.77× | 2.00× |
-| 5 | 3.227 | **0.645** | **1.94×** | 1.98× | 2.24× |
-| 16 | 5.754 | **0.360** | **3.48×** | 3.54× | 4.00× |
+| Targets $M$ | Solved | Total Ops / $\sqrt{N}$ | Amortized Per Key / $\sqrt{N}$ | Empirical Per-Key Speedup | Two-Phase Theory ($\frac{\sqrt{\pi}}{2}\sqrt{M}$) | Kuhn–Struik Bound ($\sqrt{M}$) |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 30/30 | 1.253 | **1.253** | **1.00×** | 1.00× | 1.00× |
+| 2 | 30/30 | 2.160 | **1.080** | **1.16×** | 1.25× | 1.41× |
+| 4 | 30/30 | 2.955 | **0.739** | **1.70×** | 1.77× | 2.00× |
+| 5 | 30/30 | 3.227 | **0.645** | **1.94×** | 1.98× | 2.24× |
+| 16 | 30/30 | 5.754 | **0.360** | **3.48×** | 3.54× | 4.00× |
 
 ### B. Control Experiment: Splitting 1 Single Puzzle into $M$ Sub-Ranges
 | Sub-Ranges $M$ | Solved | Mean Ops / $\sqrt{N}$ | Empirical Speedup | Theoretical Speedup |

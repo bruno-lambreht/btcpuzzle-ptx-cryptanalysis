@@ -1,6 +1,6 @@
 # Rapid 14–32 Bit Cryptanalytic Hypothesis Lab Report
 
-Generated: `2026-12-06T23:38:58.142096+00:00` · PARI/GP: `GP/PARI CALCULATOR Version 2.19.1 (released) | amd64 running mingw (x86-64/GMP-6.1.2 kernel) 64-bit version | compiled: Nov 14 2026, gcc version 14-posix (GCC) | threading engine: single | (readline not compiled in, extended help enabled)` · Lattice Engine: C++17 BKZ-20 (640-bit `FloatMP`)
+Generated: `2026-12-08T19:18:16.862262+00:00` · PARI/GP: `GP/PARI CALCULATOR Version 2.19.1 (released) | amd64 running mingw (x86-64/GMP-6.1.2 kernel) 64-bit version | compiled: Nov 14 2026, gcc version 14-posix (GCC) | threading engine: single | (readline not compiled in, extended help enabled)` · Lattice Engine: C++17 BKZ-20 (640-bit `FloatMP`)
 
 ## Executive Summary
 
@@ -8,7 +8,7 @@ All three cryptanalytic hypotheses were tested end-to-end on prime-order `secp25
 
 | Experiment | Planted Control | Scaling Slope | Key Metric | Verdict |
 |:---|:---|---:|:---|:---|
-| **A — Interval Semaev $S_3$** | `100%` (50/50) | $\alpha = 0.505$ | $\mathcal{F}_x$ ratio `0.9644` ($p=0.6071$); $\mathcal{F}_{\text{int}}$ sumset collapse | `FALSIFIED_SUMSET_COLLAPSE_AND_NO_SUBSQRT_BIAS` |
+| **A — Interval Semaev $S_3$** | `100%` (50/50) | $\alpha = 0.501$ | $\mathcal{F}_x$ ratio `0.9644` ($p=0.8879$); $\mathcal{F}_{\text{int}}$ sumset collapse | `FALSIFIED_SUMSET_COLLAPSE_AND_NO_SUBSQRT_BIAS` |
 | **B — GLV Lattices (BKZ-20)** | `100%` CVP & HNP | `0%` zero-leak | Zero-leak $\|v\|/\text{GH} = 4.70\times$, GLV full $p = 0.5635$ | `FALSIFIED_ZERO_LEAK_BARRIER` |
 | **C — Multi-Target Shared-Tame** | `100%` blind solve | $\alpha = 0.498$, $\gamma_M = 0.556$ | Verified $\Theta(\sqrt{M})$ per-target speedup across $M \in \{1,4,16,64\}$ | `CONFIRMED_SQRT_M_CONSTANT_WIN` |
 
@@ -28,15 +28,15 @@ All three cryptanalytic hypotheses were tested end-to-end on prime-order `secp25
 ## 2. Experiment A — Interval-Restricted Semaev $S_3$ Density Audit
 
 - **Analytical gate:** Since $P_1, Q \in E(\mathbb{F}_p)$, $S_3(x_1, X, x_Q) = 0$ yields two roots $x(Q \pm P_1)$, hitting an $F$-element factor base with random-oracle expectation $4F/(n-1)$ per evaluation. Setting $F = \Theta(\sqrt{n})$ minimizes work at $\Theta(\sqrt{n})$ (slope $\alpha = 0.50$, identical to BSGS).
-- **Result:** Planted control recovered **100%** of keys. Small-$x$ factor base $\mathcal{F}_x$ matched random expectation (**`0.9644`**, Fisher $p = 0.6071$). Crucially, the contiguous scalar factor base $\mathcal{F}_{\text{int}} = \{x(aG) : 1 \le a \le F\}$ suffers **sumset collapse** ($\mathcal{F}_{\text{int}} \pm \mathcal{F}_{\text{int}} = [-2F, 2F] \bmod n$): it yields **zero** hits on every interior key $k \in (2F, n - 2F)$ and produces hits only when $k$ wraps near $n - 2F$ (mean ratio `0.9162`). Regression fit: $\log_2(\text{ops}) = 0.5046 \cdot b + -0.201$ ($R^2 = 0.9948$).
+- **Result:** Planted control recovered **100%** of keys. Small-$x$ factor base $\mathcal{F}_x$ matched random expectation (**`0.9644`**, Fisher $p = 0.8879$). Crucially, the contiguous scalar factor base $\mathcal{F}_{\text{int}} = \{x(aG) : 1 \le a \le F\}$ suffers **sumset collapse** ($\mathcal{F}_{\text{int}} \pm \mathcal{F}_{\text{int}} = [-2F, 2F] \bmod n$): it yields **zero** hits on every interior key $k \in (2F, n - 2F)$ and produces hits only when $k$ wraps near $n - 2F$ (mean ratio `0.9162`). Regression fit: $\log_2(\text{ops}) = 0.5005 \cdot b + -0.006$ ($R^2 = 0.9966$).
 
 | Bits | $F$ | Trials | Planted | $\mathcal{F}_{\text{int}}$ Hits | $\mathcal{F}_x$ Hits | Expected | Ratio ($\mathcal{F}_{\text{int}}$) | Binom $p$ | Time (ms) |
 |---:|---:|---:|:---:|---:|---:|---:|---:|---:|---:|
-| 14 | 96 | 40 | 10/10 | 194 | 113 | 112.2 | 1.730 | 0.0000 | 32 |
-| 16 | 192 | 40 | 10/10 | 0 | 105 | 119.0 | 0.000 | 0.0000 | 60 |
-| 18 | 384 | 40 | 10/10 | 342 | 136 | 119.9 | 2.852 | 0.0000 | 111 |
-| 20 | 512 | 30 | 10/10 | 0 | 36 | 40.0 | 0.000 | 0.0000 | 114 |
-| 22 | 512 | 20 | 10/10 | 0 | 6 | 6.7 | 0.000 | 0.0028 | 79 |
+| 14 | 96 | 40 | 10/10 | 194 | 113 | 112.2 | 1.730 | 0.0000 | 23 |
+| 16 | 192 | 40 | 10/10 | 0 | 105 | 119.0 | 0.000 | 0.0000 | 48 |
+| 18 | 384 | 40 | 10/10 | 342 | 136 | 119.9 | 2.852 | 0.0000 | 93 |
+| 20 | 512 | 30 | 10/10 | 0 | 36 | 40.0 | 0.000 | 0.0000 | 91 |
+| 22 | 512 | 20 | 10/10 | 0 | 6 | 6.7 | 0.000 | 0.0889 | 66 |
 
 ## 3. Experiment B — GLV Endomorphism Lattice Relations (C++17 BKZ-20)
 
@@ -45,11 +45,11 @@ All three cryptanalytic hypotheses were tested end-to-end on prime-order `secp25
 
 | Bits | 2D CVP Planted | HNP Planted ($\ell$ bits) | Zero-Leak Rec. | Zero-Leak $\|v\|/\text{GH}$ | Full-Int GLV Norm | Uniform GLV Norm | MW $p$ (Full) | BKZ-20 (ms) |
 |---:|:---:|:---:|:---:|---:|---:|---:|---:|---:|
-| 16 | 5/5 | 5/5 ($\ell=6$) | 0/5 | 3.05× | 0.4189 | 0.4129 | 0.9459 | 2.7 |
-| 20 | 5/5 | 5/5 ($\ell=7$) | 0/5 | 3.71× | 0.4041 | 0.4024 | 0.9959 | 2.9 |
-| 24 | 5/5 | 5/5 ($\ell=9$) | 0/5 | 4.53× | 0.4174 | 0.3892 | 0.1246 | 3.9 |
-| 28 | 5/5 | 5/5 ($\ell=10$) | 0/5 | 5.52× | 0.3927 | 0.3738 | 0.2756 | 7.0 |
-| 32 | 5/5 | 5/5 ($\ell=12$) | 0/5 | 6.72× | 0.3855 | 0.3951 | 0.4046 | 8.2 |
+| 16 | 5/5 | 5/5 ($\ell=6$) | 0/5 | 3.05× | 0.4189 | 0.4129 | 0.9459 | 2.6 |
+| 20 | 5/5 | 5/5 ($\ell=7$) | 0/5 | 3.71× | 0.4041 | 0.4024 | 0.9959 | 3.1 |
+| 24 | 5/5 | 5/5 ($\ell=9$) | 0/5 | 4.53× | 0.4174 | 0.3892 | 0.1246 | 3.6 |
+| 28 | 5/5 | 5/5 ($\ell=10$) | 0/5 | 5.52× | 0.3927 | 0.3738 | 0.2756 | 20.3 |
+| 32 | 5/5 | 5/5 ($\ell=12$) | 0/5 | 6.72× | 0.3855 | 0.3951 | 0.4046 | 24.8 |
 
 ## 4. Experiment C — Multi-Target Amortized Precomputation (Shared-Tame)
 

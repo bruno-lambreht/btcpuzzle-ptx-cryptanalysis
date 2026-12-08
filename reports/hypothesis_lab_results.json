@@ -1,5 +1,5 @@
 {
-  "generated_utc": "2026-12-06T23:38:58.142096+00:00",
+  "generated_utc": "2026-12-08T19:18:16.862262+00:00",
   "pari_version": "GP/PARI CALCULATOR Version 2.19.1 (released) | amd64 running mingw (x86-64/GMP-6.1.2 kernel) 64-bit version | compiled: Nov 14 2026, gcc version 14-posix (GCC) | threading engine: single | (readline not compiled in, extended help enabled)",
   "toy_curves": [
     {
@@ -77,16 +77,16 @@
   ],
   "experiment_a": {
     "name": "Experiment A: Interval-Restricted Semaev S3 Density & Bias",
-    "elapsed_seconds": 0.457,
+    "elapsed_seconds": 0.395,
     "planted_control_passed": true,
-    "fisher_combined_pvalue_small_x": 0.60714,
+    "fisher_combined_pvalue_small_x": 0.88788,
     "fisher_combined_pvalue_interval_fb": 0.0,
     "mean_interval_vs_random_ratio": 0.9162,
     "mean_small_x_vs_random_ratio": 0.9644,
     "scaling_fit_log2_ops_vs_bits": {
-      "slope": 0.50458,
-      "intercept": -0.20075,
-      "r_squared": 0.99484
+      "slope": 0.50053,
+      "intercept": -0.00551,
+      "r_squared": 0.99663
     },
     "asymptotic_note": "Contiguous scalar FB F_int = {x(aG) : a<=F} has sumset [-2F, 2F] mod n, yielding ZERO S3 hits for all interior keys k in (2F, n-2F) and clustered hits only on wrap-around k > n-2F. Small-x FB F_x matches random expectation 4F/(n-1) with slope ~0.50 (BSGS barrier).",
     "verdict": "FALSIFIED_SUMSET_COLLAPSE_AND_NO_SUBSQRT_BIAS",
@@ -108,10 +108,10 @@
         "small_x_qr_fraction": 1.0,
         "total_s3_evals": 3840,
         "binom_pvalue_interval_fb": 0.0,
-        "binom_pvalue_small_x_fb": 0.92418,
-        "empirical_total_ops_per_rel": 115.79,
-        "log2_ops_per_rel": 6.8554,
-        "elapsed_ms": 32
+        "binom_pvalue_small_x_fb": 1.0,
+        "empirical_total_ops_per_rel": 129.98,
+        "log2_ops_per_rel": 7.0222,
+        "elapsed_ms": 23
       },
       {
         "bits": 16,
@@ -130,10 +130,10 @@
         "small_x_qr_fraction": 1.0,
         "total_s3_evals": 7680,
         "binom_pvalue_interval_fb": 0.0,
-        "binom_pvalue_small_x_fb": 0.21386,
-        "empirical_total_ops_per_rel": 256.52,
-        "log2_ops_per_rel": 8.0029,
-        "elapsed_ms": 60
+        "binom_pvalue_small_x_fb": 0.36208,
+        "empirical_total_ops_per_rel": 265.14,
+        "log2_ops_per_rel": 8.0506,
+        "elapsed_ms": 48
       },
       {
         "bits": 18,
@@ -152,10 +152,10 @@
         "small_x_qr_fraction": 1.0,
         "total_s3_evals": 15360,
         "binom_pvalue_interval_fb": 0.0,
-        "binom_pvalue_small_x_fb": 0.143,
-        "empirical_total_ops_per_rel": 428.91,
-        "log2_ops_per_rel": 8.7445,
-        "elapsed_ms": 111
+        "binom_pvalue_small_x_fb": 0.29992,
+        "empirical_total_ops_per_rel": 496.94,
+        "log2_ops_per_rel": 8.9569,
+        "elapsed_ms": 93
       },
       {
         "bits": 20,
@@ -174,10 +174,10 @@
         "small_x_qr_fraction": 1.0,
         "total_s3_evals": 15360,
         "binom_pvalue_interval_fb": 0.0,
-        "binom_pvalue_small_x_fb": 0.5799,
-        "empirical_total_ops_per_rel": 895.66,
-        "log2_ops_per_rel": 9.8068,
-        "elapsed_ms": 114
+        "binom_pvalue_small_x_fb": 0.73756,
+        "empirical_total_ops_per_rel": 938.67,
+        "log2_ops_per_rel": 9.8745,
+        "elapsed_ms": 91
       },
       {
         "bits": 22,
@@ -195,17 +195,17 @@
         "interval_qr_fraction": 1.0,
         "small_x_qr_fraction": 1.0,
         "total_s3_evals": 10240,
-        "binom_pvalue_interval_fb": 0.00277,
+        "binom_pvalue_interval_fb": 0.0889,
         "binom_pvalue_small_x_fb": 1.0,
-        "empirical_total_ops_per_rel": 2046.98,
-        "log2_ops_per_rel": 10.9993,
-        "elapsed_ms": 79
+        "empirical_total_ops_per_rel": 2218.67,
+        "log2_ops_per_rel": 11.1155,
+        "elapsed_ms": 66
       }
     ]
   },
   "experiment_b": {
     "name": "Experiment B: GLV Endomorphism Lattice Relations & HNP Boundary (BKZ-20)",
-    "elapsed_seconds": 0.916,
+    "elapsed_seconds": 0.898,
     "planted_2d_cvp_passed": true,
     "planted_hnp_passed": true,
     "zero_leakage_recoveries": 0,
@@ -234,7 +234,7 @@
         "hnp_planted_mean_gh_ratio": 0.0374,
         "hnp_zero_leak_recovered": 0,
         "hnp_zero_leak_target_over_gh": 3.047,
-        "bkz20_mean_ms": 2.68
+        "bkz20_mean_ms": 2.59
       },
       {
         "bits": 20,
@@ -255,7 +255,7 @@
         "hnp_planted_mean_gh_ratio": 0.0251,
         "hnp_zero_leak_recovered": 0,
         "hnp_zero_leak_target_over_gh": 3.712,
-        "bkz20_mean_ms": 2.88
+        "bkz20_mean_ms": 3.15
       },
       {
         "bits": 24,
@@ -276,7 +276,7 @@
         "hnp_planted_mean_gh_ratio": 0.0093,
         "hnp_zero_leak_recovered": 0,
         "hnp_zero_leak_target_over_gh": 4.5251,
-        "bkz20_mean_ms": 3.88
+        "bkz20_mean_ms": 3.59
       },
       {
         "bits": 28,
@@ -297,7 +297,7 @@
         "hnp_planted_mean_gh_ratio": 0.0063,
         "hnp_zero_leak_recovered": 0,
         "hnp_zero_leak_target_over_gh": 5.5162,
-        "bkz20_mean_ms": 6.99
+        "bkz20_mean_ms": 20.33
       },
       {
         "bits": 32,
@@ -318,13 +318,13 @@
         "hnp_planted_mean_gh_ratio": 0.0023,
         "hnp_zero_leak_recovered": 0,
         "hnp_zero_leak_target_over_gh": 6.7244,
-        "bkz20_mean_ms": 8.15
+        "bkz20_mean_ms": 24.75
       }
     ]
   },
   "experiment_c": {
-    "name": "Experiment C: Multi-Target Amortized Precomputation (Shared-Tame P ~ -P)",
-    "elapsed_seconds": 4.457,
+    "name": "Experiment C: Multi-Target Amortized Precomputation (Shared-Tame Positive-Drift)",
+    "elapsed_seconds": 5.382,
     "all_blind_targets_recovered": true,
     "scaling_fit_bits_at_m16": {
       "slope": 0.49831,
@@ -355,7 +355,7 @@
         "c_per_target": 3.5856,
         "tame_dps_stored": 42,
         "dp_table_kb": 1.97,
-        "elapsed_seconds": 0.025,
+        "elapsed_seconds": 0.037,
         "speedup_vs_m1": 1.0,
         "theoretical_sqrt_m": 1.0
       },
@@ -373,7 +373,7 @@
         "c_per_target": 1.4794,
         "tame_dps_stored": 62,
         "dp_table_kb": 2.93,
-        "elapsed_seconds": 0.011,
+        "elapsed_seconds": 0.017,
         "speedup_vs_m1": 2.424,
         "theoretical_sqrt_m": 2.0
       },
@@ -391,7 +391,7 @@
         "c_per_target": 0.6239,
         "tame_dps_stored": 113,
         "dp_table_kb": 5.3,
-        "elapsed_seconds": 0.004,
+        "elapsed_seconds": 0.008,
         "speedup_vs_m1": 5.747,
         "theoretical_sqrt_m": 4.0
       },
@@ -409,7 +409,7 @@
         "c_per_target": 0.3869,
         "tame_dps_stored": 148,
         "dp_table_kb": 6.94,
-        "elapsed_seconds": 0.013,
+        "elapsed_seconds": 0.012,
         "speedup_vs_m1": 9.267,
         "theoretical_sqrt_m": 8.0
       },
@@ -427,7 +427,7 @@
         "c_per_target": 3.6269,
         "tame_dps_stored": 42,
         "dp_table_kb": 1.98,
-        "elapsed_seconds": 0.105,
+        "elapsed_seconds": 0.121,
         "speedup_vs_m1": 1.0,
         "theoretical_sqrt_m": 1.0
       },
@@ -445,7 +445,7 @@
         "c_per_target": 1.4413,
         "tame_dps_stored": 62,
         "dp_table_kb": 2.91,
-        "elapsed_seconds": 0.041,
+        "elapsed_seconds": 0.063,
         "speedup_vs_m1": 2.516,
         "theoretical_sqrt_m": 2.0
       },
@@ -463,7 +463,7 @@
         "c_per_target": 0.7209,
         "tame_dps_stored": 119,
         "dp_table_kb": 5.58,
-        "elapsed_seconds": 0.019,
+        "elapsed_seconds": 0.028,
         "speedup_vs_m1": 5.031,
         "theoretical_sqrt_m": 4.0
       },
@@ -481,7 +481,7 @@
         "c_per_target": 0.3524,
         "tame_dps_stored": 172,
         "dp_table_kb": 8.06,
-        "elapsed_seconds": 0.042,
+        "elapsed_seconds": 0.053,
         "speedup_vs_m1": 10.292,
         "theoretical_sqrt_m": 8.0
       },
@@ -499,7 +499,7 @@
         "c_per_target": 3.3779,
         "tame_dps_stored": 48,
         "dp_table_kb": 2.27,
-        "elapsed_seconds": 0.446,
+        "elapsed_seconds": 0.455,
         "speedup_vs_m1": 1.0,
         "theoretical_sqrt_m": 1.0
       },
@@ -517,7 +517,7 @@
         "c_per_target": 1.5343,
         "tame_dps_stored": 64,
         "dp_table_kb": 2.98,
-        "elapsed_seconds": 0.173,
+        "elapsed_seconds": 0.208,
         "speedup_vs_m1": 2.202,
         "theoretical_sqrt_m": 2.0
       },
@@ -535,7 +535,7 @@
         "c_per_target": 0.6957,
         "tame_dps_stored": 116,
         "dp_table_kb": 5.44,
-        "elapsed_seconds": 0.073,
+        "elapsed_seconds": 0.094,
         "speedup_vs_m1": 4.855,
         "theoretical_sqrt_m": 4.0
       },
@@ -553,7 +553,7 @@
         "c_per_target": 0.3369,
         "tame_dps_stored": 184,
         "dp_table_kb": 8.62,
-        "elapsed_seconds": 0.144,
+        "elapsed_seconds": 0.206,
         "speedup_vs_m1": 10.025,
         "theoretical_sqrt_m": 8.0
       },
@@ -571,7 +571,7 @@
         "c_per_target": 3.4572,
         "tame_dps_stored": 45,
         "dp_table_kb": 2.1,
-        "elapsed_seconds": 1.253,
+        "elapsed_seconds": 1.545,
         "speedup_vs_m1": 1.0,
         "theoretical_sqrt_m": 1.0
       },
@@ -589,7 +589,7 @@
         "c_per_target": 1.322,
         "tame_dps_stored": 68,
         "dp_table_kb": 3.21,
-        "elapsed_seconds": 0.476,
+        "elapsed_seconds": 0.603,
         "speedup_vs_m1": 2.615,
         "theoretical_sqrt_m": 2.0
       },
@@ -607,7 +607,7 @@
         "c_per_target": 0.6206,
         "tame_dps_stored": 106,
         "dp_table_kb": 4.97,
-        "elapsed_seconds": 0.438,
+        "elapsed_seconds": 0.566,
         "speedup_vs_m1": 5.57,
         "theoretical_sqrt_m": 4.0
       },
@@ -625,7 +625,7 @@
         "c_per_target": 0.3575,
         "tame_dps_stored": 184,
         "dp_table_kb": 8.62,
-        "elapsed_seconds": 1.089,
+        "elapsed_seconds": 1.254,
         "speedup_vs_m1": 9.67,
         "theoretical_sqrt_m": 8.0
       }
